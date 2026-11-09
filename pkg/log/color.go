@@ -1,7 +1,7 @@
 package log
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io"
@@ -69,20 +69,20 @@ func ColorOfJSON(content string, keys ...string) *color.Color {
 		return output.White
 	}
 
-	decoder := json.NewDecoder(strings.NewReader(content))
+	decoder := jsontext.NewDecoder(strings.NewReader(content))
 
 	if err := moveDecoderToKey(decoder, keys...); err != nil {
 		return output.White
 	}
 
-	token, err := decoder.Token()
+	token, err := decoder.ReadToken()
 	if err != nil {
 		return output.White
 	}
 
-	switch value := token.(type) {
-	case string:
-		switch strings.ToLower(value) {
+	switch token.Kind() {
+	case jsontext.KindString:
+		switch strings.ToLower(token.String()) {
 		case "error", "critical", "fatal":
 			return output.Red
 		case "warn", "warning":
@@ -93,7 +93,12 @@ func ColorOfJSON(content string, keys ...string) *color.Color {
 			return output.White
 		}
 
-	case float64:
+	case jsontext.KindNumber:
+		value, err := token.Float()
+		if err != nil {
+			return output.White
+		}
+
 		switch {
 		case value >= http.StatusInternalServerError:
 			return output.Red
@@ -110,13 +115,13 @@ func ColorOfJSON(content string, keys ...string) *color.Color {
 	}
 }
 
-func moveDecoderToKey(decoder *json.Decoder, keys ...string) error {
+func moveDecoderToKey(decoder *jsontext.Decoder, keys ...string) error {
 	var depth uint64
 
 	expectKey := true
 
 	for {
-		token, err := decoder.Token()
+		token, err := decoder.ReadToken()
 		if err != nil {
 			if errors.Is(err, io.EOF) {
 				return errKeyNotFound
@@ -125,14 +130,20 @@ func moveDecoderToKey(decoder *json.Decoder, keys ...string) error {
 			return fmt.Errorf("decode token: %w", err)
 		}
 
-		if delim, ok := token.(json.Delim); ok {
-			switch delim {
-			case '{', '[':
-				depth++
-			case '}', ']':
-				if depth > 0 {
-					depth--
-				}
+		switch token.Kind() {
+		case jsontext.KindBeginObject:
+			fallthrough
+		case jsontext.KindBeginArray:
+			depth++
+
+			expectKey = depth == 1
+			continue
+
+		case jsontext.KindEndObject:
+			fallthrough
+		case jsontext.KindEndArray:
+			if depth > 0 {
+				depth--
 			}
 
 			expectKey = depth == 1
@@ -151,10 +162,11 @@ func moveDecoderToKey(decoder *json.Decoder, keys ...string) error {
 
 		expectKey = false
 
-		name, ok := token.(string)
-		if !ok {
+		if token.Kind() != jsontext.KindString {
 			continue
 		}
+
+		name := token.String()
 
 		for _, key := range keys {
 			if strings.EqualFold(name, key) {
