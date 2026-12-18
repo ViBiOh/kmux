@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/ViBiOh/kmux/pkg/client"
 	"github.com/ViBiOh/kmux/pkg/output"
@@ -25,14 +26,15 @@ var imageCmd = &cobra.Command{
 		ctx, cancel := commandContext(cmd)
 		defer cancel()
 
-		if err := compileContainerFilter(); err != nil {
+		containerRegexp, err := compileContainerFilter(containerFilter)
+		if err != nil {
 			return err
 		}
 
 		return clients.Execute(ctx, func(ctx context.Context, kube client.Kube) error {
 			podSpec, err := resource.GetPodSpec(ctx, kube, kind, name)
 			if err != nil {
-				return err
+				return fmt.Errorf("get pod spec: %w", err)
 			}
 
 			for _, container := range resource.SelectedContainers(podSpec, containerRegexp) {
@@ -47,5 +49,5 @@ var imageCmd = &cobra.Command{
 func initImage() {
 	flags := imageCmd.Flags()
 
-	flags.StringVarP(&container, "container", "c", "", "Filter container's name by regexp, default to all containers")
+	flags.StringVarP(&containerFilter, "container", "c", "", "Filter container's name by regexp, default to all containers")
 }

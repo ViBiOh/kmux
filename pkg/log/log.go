@@ -84,7 +84,7 @@ func (l Logger) WithColorFilter(colorFilter *color.Color) Logger {
 	return l
 }
 
-func (l Logger) WithJsonColorKeys(jsonColorKeys []string) Logger {
+func (l Logger) WithJSONColorKeys(jsonColorKeys []string) Logger {
 	l.jsonColorKeys = jsonColorKeys
 
 	return l
@@ -233,9 +233,10 @@ func (l Logger) outputLog(reader io.Reader, outputter output.Outputter) {
 
 // readLine keeps the first limit bytes of a line and discards the rest, so an oversized line does not end the stream.
 func readLine(reader *bufio.Reader, limit int) (string, bool, error) {
-	var line []byte
-
-	var truncated, pendingCR bool
+	var (
+		line                 []byte
+		truncated, pendingCR bool
+	)
 
 	for {
 		chunk, err := reader.ReadSlice('\n')
@@ -262,7 +263,7 @@ func readLine(reader *bufio.Reader, limit int) (string, bool, error) {
 			continue
 		}
 
-		if err != nil && (!isLast || len(line) == 0 && !truncated) {
+		if err != nil && (!isLast || (len(line) == 0 && !truncated)) {
 			return "", false, err
 		}
 

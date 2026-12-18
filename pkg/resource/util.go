@@ -7,6 +7,15 @@ import (
 	v1 "k8s.io/api/core/v1"
 )
 
+func IsNamespace(name string) bool {
+	switch name {
+	case "ns", "namespace", "namespaces":
+		return true
+	default:
+		return false
+	}
+}
+
 func IsService(name string) bool {
 	switch name {
 	case "svc", "service", "services":
@@ -16,7 +25,7 @@ func IsService(name string) bool {
 	}
 }
 
-func IsContainerSelected(container v1.Container, filter *regexp.Regexp) bool {
+func isContainerSelected(container v1.Container, filter *regexp.Regexp) bool {
 	if filter == nil {
 		return true
 	}
@@ -28,6 +37,6 @@ func SelectedContainers(spec v1.PodSpec, filter *regexp.Regexp) []v1.Container {
 	containers := slices.Concat(spec.InitContainers, spec.Containers)
 
 	return slices.DeleteFunc(containers, func(container v1.Container) bool {
-		return !IsContainerSelected(container, filter)
+		return !isContainerSelected(container, filter)
 	})
 }

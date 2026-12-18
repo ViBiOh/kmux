@@ -4,6 +4,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/ViBiOh/kmux/pkg/output"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -69,10 +70,10 @@ func TestFormatConcurrently(t *testing.T) {
 
 	instance := New([]uint64{5, 5})
 
-	var wg sync.WaitGroup
+	var waitGroup sync.WaitGroup
 
 	for index := range 16 {
-		wg.Go(func() {
+		waitGroup.Go(func() {
 			for range 16 {
 				assert.NotEmpty(t, instance.Format([]Cell{
 					NewCell("pod"),
@@ -83,7 +84,7 @@ func TestFormatConcurrently(t *testing.T) {
 		})
 	}
 
-	wg.Wait()
+	waitGroup.Wait()
 
 	assert.Equal(t, []uint64{5, 9, 1}, instance.widths)
 }
@@ -91,8 +92,38 @@ func TestFormatConcurrently(t *testing.T) {
 func TestNewCellSingleLine(t *testing.T) {
 	t.Parallel()
 
-	cell := NewCell("a\nb\tc\x1b[2J")
+	cases := map[string]struct {
+		cell Cell
+	}{
+		"plain": {
+			NewCell("a\nb\tc\x1b[2J"),
+		},
+		"colored": {
+			NewCellColor("a\nb\tc\x1b[2J", output.Red),
+		},
+		"nil color": {
+			NewCellColor("a\nb\tc\x1b[2J", nil),
+		},
+	}
 
-	assert.Equal(t, "a b c[2J", cell.content)
-	assert.Equal(t, "a b c[2J", NewCellColor("a\nb\tc\x1b[2J", nil).content)
+	for intention, testCase := range cases {
+		t.Run(intention, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, "a b c[2J", testCase.cell.content)
+			assert.NotPanics(t, func() {
+				New(nil).Format([]Cell{testCase.cell})
+			})
+		})
+	}
+}
+
+func TestNewKeepsCallerWidths(t *testing.T) {
+	t.Parallel()
+
+	defaultWidths := []uint64{2}
+
+	New(defaultWidths).Format([]Cell{NewCell("longer")})
+
+	assert.Equal(t, []uint64{2}, defaultWidths)
 }

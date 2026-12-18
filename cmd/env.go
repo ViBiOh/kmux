@@ -21,7 +21,8 @@ var envCmd = &cobra.Command{
 		ctx, cancel := commandContext(cmd)
 		defer cancel()
 
-		if err := compileContainerFilter(); err != nil {
+		containerRegexp, err := compileContainerFilter(containerFilter)
+		if err != nil {
 			return err
 		}
 
@@ -35,5 +36,5 @@ var envCmd = &cobra.Command{
 func initEnv() {
 	flags := envCmd.Flags()
 
-	flags.StringVarP(&container, "container", "c", "", "Filter container's name by regexp, default to all containers")
+	flags.StringVarP(&containerFilter, "container", "c", "", "Filter container's name by regexp, default to all containers")
 }

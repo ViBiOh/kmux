@@ -73,7 +73,7 @@ func parsePorts(rawPort string) (uint64, string, error) {
 
 	localPort, err := strconv.ParseUint(local, 10, 16)
 	if err != nil {
-		return 0, "", fmt.Errorf("invalid local port `%s`", local)
+		return 0, "", fmt.Errorf("parse local port: %w", err)
 	}
 
 	remotePort, err := normalizeRemotePort(remote)

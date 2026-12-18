@@ -10,6 +10,7 @@ import (
 
 	"github.com/ViBiOh/kmux/pkg/log"
 	"github.com/ViBiOh/kmux/pkg/output"
+	"github.com/ViBiOh/kmux/pkg/resource"
 	"github.com/fatih/color"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -41,7 +42,8 @@ var logCmd = &cobra.Command{
 		ctx, cancel := commandContext(cmd)
 		defer cancel()
 
-		if err := compileContainerFilter(); err != nil {
+		containerRegexp, err := compileContainerFilter(containerFilter)
+		if err != nil {
 			return err
 		}
 
@@ -80,7 +82,7 @@ var logCmd = &cobra.Command{
 			WithLogRegexes(logRegexes).
 			WithInvertRegexp(invertGrep).
 			WithColorFilter(logColorFilter).
-			WithJsonColorKeys(jsonColorKeys).
+			WithJSONColorKeys(jsonColorKeys).
 			WithRawOutput(rawOutput)
 
 		return clients.Execute(ctx, logger.Log)
@@ -93,7 +95,7 @@ func hasLogTarget(args []string, selector map[string]string) bool {
 		return true
 
 	case len(args) == 1:
-		return slices.Contains([]string{"ns", "namespace", "namespaces"}, args[0])
+		return resource.IsNamespace(args[0])
 
 	default:
 		return false
@@ -104,7 +106,7 @@ func initLog() {
 	flags := logCmd.Flags()
 
 	flags.DurationVarP(&since, "since", "s", time.Hour, "Display logs since given duration")
-	flags.StringVarP(&container, "container", "c", "", "Filter container's name by regexp, default to all containers")
+	flags.StringVarP(&containerFilter, "container", "c", "", "Filter container's name by regexp, default to all containers")
 
 	flags.BoolVarP(&dryRun, "dry-run", "d", false, "Dry-run, print only pods")
 	flags.BoolVarP(&rawOutput, "raw-output", "r", false, "Raw output, don't print context or pod prefixes")

@@ -254,7 +254,7 @@ func TestGetPodsSelector(t *testing.T) {
 		},
 		"missing service": {
 			"svc", "unknown",
-			"", "", "", false, "get services",
+			"", "", "", false, "get service",
 		},
 		"pod": {
 			"pod", "web-123",

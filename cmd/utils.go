@@ -58,21 +58,17 @@ func checkSingleNamespace(cmd *cobra.Command) error {
 	return nil
 }
 
-func compileContainerFilter() error {
-	containerRegexp = nil
-
-	if len(container) == 0 {
-		return nil
+func compileContainerFilter(filter string) (*regexp.Regexp, error) {
+	if len(filter) == 0 {
+		return nil, nil
 	}
 
-	var err error
-
-	containerRegexp, err = regexp.Compile(container)
+	containerRegexp, err := regexp.Compile(filter)
 	if err != nil {
-		return fmt.Errorf("compile container filter: %w", err)
+		return nil, fmt.Errorf("compile container filter: %w", err)
 	}
 
-	return nil
+	return containerRegexp, nil
 }
 
 // stringSliceSetting splits values on commas, because a slice read from the environment is only

@@ -76,9 +76,9 @@ func (f Forwarder) Forward(ctx context.Context, kube client.Kube) error {
 	defer podWatcher.Stop()
 
 	var podLimiter chan struct{}
+
 	if f.limiter > 0 {
 		podLimiter = make(chan struct{}, f.limiter)
-		defer close(podLimiter)
 	}
 
 	active := newForwardSet()
@@ -162,11 +162,7 @@ func getForwardPort(pod *v1.Pod, remotePort string) int32 {
 func isForwardPodReady(pod *v1.Pod, remotePort int32) bool {
 	container, hasReadiness := getForwardContainer(pod, remotePort)
 
-	if len(container) == 0 {
-		return true
-	}
-
-	if !hasReadiness {
+	if len(container) == 0 || !hasReadiness {
 		return true
 	}
 
@@ -230,7 +226,7 @@ func (f Forwarder) handleForwardPod(kube client.Kube, active *forwardSet, forwar
 		}
 
 		if err := listenPortForward(kube, pod, stopChan, remotePort, onReady); err != nil {
-			kube.Err("Port-forward for %s failed: %s", pod.Name, err)
+			kube.Err("port-forward %s: %s", pod.Name, err)
 		}
 	})
 }

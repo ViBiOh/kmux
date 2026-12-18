@@ -3,6 +3,7 @@ package env
 import (
 	"context"
 	"fmt"
+	"maps"
 	"math"
 	"regexp"
 	"slices"
@@ -14,13 +15,21 @@ import (
 	"github.com/ViBiOh/kmux/pkg/output"
 	"github.com/ViBiOh/kmux/pkg/resource"
 	v1 "k8s.io/api/core/v1"
-	kubeResource "k8s.io/apimachinery/pkg/api/resource"
+	apiresource "k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 const maxConcurrentFetch = 8
 
 var (
+	phaseRanks = map[v1.PodPhase]int{
+		v1.PodRunning:   0,
+		v1.PodSucceeded: 1,
+		v1.PodFailed:    2,
+		v1.PodPending:   3,
+		v1.PodUnknown:   4,
+	}
+
 	envLabels      = regexp.MustCompile(`(?m)metadata\.labels\[["']?(.*?)["']?\]`)
 	envAnnotations = regexp.MustCompile(`(?m)metadata\.annotations\[["']?(.*?)["']?\]`)
 )
@@ -113,14 +122,6 @@ func (eg EnvGetter) Get(ctx context.Context, kube client.Kube) error {
 	}
 
 	return nil
-}
-
-var phaseRanks = map[v1.PodPhase]int{
-	v1.PodRunning:   0,
-	v1.PodSucceeded: 1,
-	v1.PodFailed:    2,
-	v1.PodPending:   3,
-	v1.PodUnknown:   4,
 }
 
 func getMostLivePod(pods []v1.Pod) v1.Pod {
@@ -267,19 +268,7 @@ func gatherEnvDependencies(containers []v1.Container) ([]string, []string) {
 		}
 	}
 
-	return sortedKeys(configMaps), sortedKeys(secrets)
-}
-
-func sortedKeys(values map[string]struct{}) []string {
-	keys := make([]string, 0, len(values))
-
-	for key := range values {
-		keys = append(keys, key)
-	}
-
-	slices.Sort(keys)
-
-	return keys
+	return slices.Sorted(maps.Keys(configMaps)), slices.Sorted(maps.Keys(secrets))
 }
 
 func getEnvFromSource(storage map[string]map[string]string, kind, prefix, name string, optional *bool) (string, map[string]string) {
@@ -380,68 +369,69 @@ func getEnvFieldRef(pod v1.Pod, field v1.ObjectFieldSelector) string {
 		return pod.Status.PodIP
 
 	case "status.podIPs":
-		output := make([]string, len(pod.Status.PodIPs))
-		for index, ip := range pod.Status.PodIPs {
-			output[index] = ip.IP
+		podIPs := make([]string, len(pod.Status.PodIPs))
+
+		for index, podIP := range pod.Status.PodIPs {
+			podIPs[index] = podIP.IP
 		}
 
-		return strings.Join(output, ",")
+		return strings.Join(podIPs, ",")
 
 	default:
 		return fmt.Sprintf("<`%s` field ref not implemented>", field.FieldPath)
 	}
 }
 
-func getEnvResourceRef(container v1.Container, node v1.Node, resource v1.ResourceFieldSelector) string {
-	switch resource.Resource {
+func getEnvResourceRef(container v1.Container, node v1.Node, fieldSelector v1.ResourceFieldSelector) string {
+	switch fieldSelector.Resource {
 	case "limits.cpu":
 		if container.Resources.Limits == nil || node.Status.Capacity == nil {
 			return ""
 		}
 
-		return getResourceLimit(*container.Resources.Limits.Cpu(), *node.Status.Capacity.Cpu(), resource.Divisor)
+		return getResourceLimit(*container.Resources.Limits.Cpu(), *node.Status.Capacity.Cpu(), fieldSelector.Divisor)
 
 	case "limits.memory":
 		if container.Resources.Limits == nil || node.Status.Capacity == nil {
 			return ""
 		}
 
-		return getResourceLimit(*container.Resources.Limits.Memory(), *node.Status.Capacity.Memory(), resource.Divisor)
+		return getResourceLimit(*container.Resources.Limits.Memory(), *node.Status.Capacity.Memory(), fieldSelector.Divisor)
 
 	case "limits.ephemeral-storage":
 		if container.Resources.Limits == nil || node.Status.Capacity == nil {
 			return ""
 		}
 
-		return getResourceLimit(*container.Resources.Limits.StorageEphemeral(), *node.Status.Capacity.StorageEphemeral(), resource.Divisor)
+		return getResourceLimit(*container.Resources.Limits.StorageEphemeral(), *node.Status.Capacity.StorageEphemeral(), fieldSelector.Divisor)
 
 	case "requests.cpu":
 		if container.Resources.Requests == nil {
 			return ""
 		}
 
-		return getResourceRequest(*container.Resources.Requests.Cpu(), resource.Divisor)
+		return getResourceRequest(*container.Resources.Requests.Cpu(), fieldSelector.Divisor)
 
 	case "requests.memory":
 		if container.Resources.Requests == nil {
 			return ""
 		}
 
-		return getResourceRequest(*container.Resources.Requests.Memory(), resource.Divisor)
+		return getResourceRequest(*container.Resources.Requests.Memory(), fieldSelector.Divisor)
 
 	case "requests.ephemeral-storage":
 		if container.Resources.Requests == nil {
 			return ""
 		}
 
-		return getResourceRequest(*container.Resources.Requests.StorageEphemeral(), resource.Divisor)
+		return getResourceRequest(*container.Resources.Requests.StorageEphemeral(), fieldSelector.Divisor)
 
 	default:
 		return ""
 	}
 }
 
-func getResourceLimit(defined, node, divisor kubeResource.Quantity) string {
+func getResourceLimit(defined, node, divisor apiresource.Quantity) string {
 	limit := defined.MilliValue()
 	if limit == 0 {
 		limit = node.MilliValue()
@@ -455,7 +445,7 @@ func getResourceLimit(defined, node, divisor kubeResource.Quantity) string {
 	return fmt.Sprintf("%.0f", math.Ceil(float64(limit)/float64(divider)))
 }
 
-func getResourceRequest(defined, divisor kubeResource.Quantity) string {
+func getResourceRequest(defined, divisor apiresource.Quantity) string {
 	limit := defined.MilliValue()
 	if limit == 0 {
 		return "0"

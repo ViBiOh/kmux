@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -24,8 +23,7 @@ var (
 	clients      client.Array
 	allNamespace bool
 
-	container       string
-	containerRegexp *regexp.Regexp
+	containerFilter string
 )
 
 var rootCmd = &cobra.Command{

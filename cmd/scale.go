@@ -64,19 +64,25 @@ var scaleCmd = &cobra.Command{
 
 			switch kind {
 			case "deploy", "deployment", "deployments":
-				_, err := kube.AppsV1().Deployments(kube.Namespace).UpdateScale(ctx, name, scale, v1.UpdateOptions{})
+				if _, err := kube.AppsV1().Deployments(kube.Namespace).UpdateScale(ctx, name, scale, v1.UpdateOptions{}); err != nil {
+					return fmt.Errorf("update deployment scale: %w", err)
+				}
 
-				return err
+				return nil
 
 			case "rs", "replicaset", "replicasets":
-				_, err := kube.AppsV1().ReplicaSets(kube.Namespace).UpdateScale(ctx, name, scale, v1.UpdateOptions{})
+				if _, err := kube.AppsV1().ReplicaSets(kube.Namespace).UpdateScale(ctx, name, scale, v1.UpdateOptions{}); err != nil {
+					return fmt.Errorf("update replicaset scale: %w", err)
+				}
 
-				return err
+				return nil
 
 			case "sts", "statefulset", "statefulsets":
-				_, err := kube.AppsV1().StatefulSets(kube.Namespace).UpdateScale(ctx, name, scale, v1.UpdateOptions{})
+				if _, err := kube.AppsV1().StatefulSets(kube.Namespace).UpdateScale(ctx, name, scale, v1.UpdateOptions{}); err != nil {
+					return fmt.Errorf("update statefulset scale: %w", err)
+				}
 
-				return err
+				return nil
 
 			default:
 				return fmt.Errorf("unhandled resource type `%s` for scale", kind)

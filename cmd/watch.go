@@ -34,25 +34,15 @@ var (
 	labelColumns    []string
 )
 
-func initWatch() {
-	flags := watchCmd.Flags()
-
-	flags.StringVarP(&outputFormat, "output", "o", "", "Output format. One of: (wide)")
-	flags.StringToStringVarP(&labelsSelector, "selector", "l", nil, "Labels to filter pods")
-	flags.BoolVarP(&showLabels, "show-labels", "", false, "Show all labels as the last column")
-	flags.BoolVarP(&showAnnotations, "show-annotations", "", false, "Show all annotations as the last column (after labels if both asked)")
-	flags.StringSliceVarP(&labelColumns, "label-columns", "L", nil, "Labels that are going to be presented as columns")
-}
-
 var watchCmd = &cobra.Command{
 	Use:   "watch",
 	Short: "Get all pods in the namespace",
-	RunE: func(cmd *cobra.Command, args []string) error {
+	RunE: func(cmd *cobra.Command, _ []string) error {
 		ctx, cancel := commandContext(cmd)
 		defer cancel()
 
 		watchTable := initWatchTable()
-		initialsPodsHash := displayInitialPods(ctx, watchTable)
+		initialPodVersions := displayInitialPods(ctx, watchTable)
 
 		return clients.Execute(ctx, func(ctx context.Context, kube client.Kube) error {
 			watcher, err := resource.WatchPods(ctx, kube, "namespace", kube.Namespace, labelsSelector, false)
@@ -68,7 +58,7 @@ var watchCmd = &cobra.Command{
 					continue
 				}
 
-				if initialsPodsHash[string(pod.UID)+"/"+pod.ResourceVersion] {
+				if initialPodVersions[string(pod.UID)+"/"+pod.ResourceVersion] {
 					continue
 				}
 
@@ -78,6 +68,16 @@ var watchCmd = &cobra.Command{
 			return nil
 		})
 	},
+}
+
+func initWatch() {
+	flags := watchCmd.Flags()
+
+	flags.StringVarP(&outputFormat, "output", "o", "", "Output format. One of: (wide)")
+	flags.StringToStringVarP(&labelsSelector, "selector", "l", nil, "Labels to filter pods")
+	flags.BoolVarP(&showLabels, "show-labels", "", false, "Show all labels as the last column")
+	flags.BoolVarP(&showAnnotations, "show-annotations", "", false, "Show all annotations as the last column (after labels if both asked)")
+	flags.StringSliceVarP(&labelColumns, "label-columns", "L", nil, "Labels that are going to be presented as columns")
 }
 
 func initWatchTable() *table.Table {
@@ -99,10 +99,9 @@ func initWatchTable() *table.Table {
 
 	if len(clients) > 0 && len(clients[0].Name) != 0 {
 		var maxContextWidth uint64
-		for _, c := range clients {
-			if w := uint64(len(c.Name)); w > maxContextWidth {
-				maxContextWidth = w
-			}
+
+		for _, kubeClient := range clients {
+			maxContextWidth = max(maxContextWidth, uint64(len(kubeClient.Name)))
 		}
 
 		defaultWidths = append([]uint64{maxContextWidth}, defaultWidths...)
@@ -183,14 +182,14 @@ func displayInitialPods(ctx context.Context, watchTable *table.Table) map[string
 
 	slices.SortStableFunc(listPods, comparePodsByAge)
 
-	initialsPodsHash := make(map[string]bool)
+	initialPodVersions := make(map[string]bool)
 
 	for _, pod := range listPods {
-		initialsPodsHash[string(pod.UID)+"/"+pod.ResourceVersion] = true
+		initialPodVersions[string(pod.UID)+"/"+pod.ResourceVersion] = true
 		outputWatch(watchTable, pod.ContextName, pod.Pod)
 	}
 
-	return initialsPodsHash
+	return initialPodVersions
 }
 
 func comparePodsByAge(a, b watchPod) int {
@@ -221,12 +220,14 @@ func outputWatch(watchTable *table.Table, contextName string, pod v1.Pod) {
 
 	phase, ready, total, restart, lastRestartDate := getPodStatus(pod)
 
-	var since string
+	var age string
+
 	if pod.Status.StartTime != nil {
-		since = duration.HumanDuration(time.Since(pod.Status.StartTime.Time))
+		age = duration.HumanDuration(time.Since(pod.Status.StartTime.Time))
 	}
 
 	var restartText string
+
 	if restart > 0 {
 		restartText = strconv.FormatUint(uint64(restart), 10)
 
@@ -236,6 +237,7 @@ func outputWatch(watchTable *table.Table, contextName string, pod v1.Pod) {
 	}
 
 	var readyColor *color.Color
+
 	if ready != uint(total) {
 		readyColor = output.Yellow
 	} else {
@@ -247,7 +249,7 @@ func outputWatch(watchTable *table.Table, contextName string, pod v1.Pod) {
 		table.NewCell(pod.Name),
 		table.NewCellColor(fmt.Sprintf("%d/%d", ready, total), readyColor),
 		getPhaseCell(phase),
-		table.NewCell(since),
+		table.NewCell(age),
 		table.NewCellColor(restartText, output.Magenta),
 	)
 
@@ -293,12 +295,10 @@ func getPhaseCell(phase string) table.Cell {
 }
 
 func mapAsString(labels map[string]string) string {
-	values := make([]string, len(labels))
+	values := make([]string, 0, len(labels))
 
-	var index int
 	for key, value := range labels {
-		values[index] = fmt.Sprintf("%s=%s", key, value)
-		index++
+		values = append(values, fmt.Sprintf("%s=%s", key, value))
 	}
 
 	slices.Sort(values)
@@ -307,8 +307,7 @@ func mapAsString(labels map[string]string) string {
 }
 
 // from https://github.com/kubernetes/kubernetes/blob/v1.32.3/pkg/printers/internalversion/printers.go#L865
-
-func IsRestartableInitContainer(initContainer *v1.Container) bool {
+func isRestartableInitContainer(initContainer *v1.Container) bool {
 	if initContainer == nil || initContainer.RestartPolicy == nil {
 		return false
 	}
@@ -335,7 +334,7 @@ func getPodStatus(pod v1.Pod) (string, uint, int, uint, time.Time) {
 	for i := range pod.Spec.InitContainers {
 		initContainers[pod.Spec.InitContainers[i].Name] = &pod.Spec.InitContainers[i]
 
-		if IsRestartableInitContainer(&pod.Spec.InitContainers[i]) {
+		if isRestartableInitContainer(&pod.Spec.InitContainers[i]) {
 			total++
 		}
 	}
@@ -344,7 +343,7 @@ func getPodStatus(pod v1.Pod) (string, uint, int, uint, time.Time) {
 		restart += uint(container.RestartCount)
 		lastRestartDate = latestTermination(lastRestartDate, container)
 
-		isSidecar := IsRestartableInitContainer(initContainers[container.Name])
+		isSidecar := isRestartableInitContainer(initContainers[container.Name])
 
 		if isSidecar {
 			restartableInitRestart += uint(container.RestartCount)
@@ -405,18 +404,17 @@ func getPodStatus(pod v1.Pod) (string, uint, int, uint, time.Time) {
 				containerExitCode int32
 			)
 
-			if container.State.Waiting != nil && container.State.Waiting.Reason != "" {
+			switch {
+			case container.State.Waiting != nil && container.State.Waiting.Reason != "":
 				containerReason = container.State.Waiting.Reason
-			} else if container.State.Terminated != nil && container.State.Terminated.Reason != "" {
+			case container.State.Terminated != nil && container.State.Terminated.Reason != "":
 				containerReason = container.State.Terminated.Reason
 				containerExitCode = container.State.Terminated.ExitCode
-			} else if container.State.Terminated != nil && container.State.Terminated.Reason == "" {
-				if container.State.Terminated.Signal != 0 {
-					containerReason = fmt.Sprintf("Signal:%d", container.State.Terminated.Signal)
-				} else {
-					containerReason = fmt.Sprintf("ExitCode:%d", container.State.Terminated.ExitCode)
-				}
-			} else if container.Ready && container.State.Running != nil {
+			case container.State.Terminated != nil && container.State.Terminated.Signal != 0:
+				containerReason = fmt.Sprintf("Signal:%d", container.State.Terminated.Signal)
+			case container.State.Terminated != nil:
+				containerReason = fmt.Sprintf("ExitCode:%d", container.State.Terminated.ExitCode)
+			case container.Ready && container.State.Running != nil:
 				hasRunning = true
 				ready++
 			}
@@ -511,11 +509,7 @@ func getTrueReadyConditions(gates []v1.PodReadinessGate, conditions []v1.PodCond
 }
 
 func hasPodCondition(conditions []v1.PodCondition, conditionType v1.PodConditionType) bool {
-	for _, condition := range conditions {
-		if condition.Type == conditionType && condition.Status == v1.ConditionTrue {
-			return true
-		}
-	}
-
-	return false
+	return slices.ContainsFunc(conditions, func(condition v1.PodCondition) bool {
+		return condition.Type == conditionType && condition.Status == v1.ConditionTrue
+	})
 }

@@ -9,22 +9,22 @@ import (
 	"github.com/fatih/color"
 )
 
-func Format(text string, outputter *color.Color) string {
-	if outputter == nil {
+func Format(text string, lineColor *color.Color) string {
+	if lineColor == nil {
 		return text
 	}
 
-	return outputter.Sprint(text)
+	return lineColor.Sprint(text)
 }
 
-func FormatGrep(text string, logFilters []*regexp.Regexp, outputter *color.Color) string {
+func FormatGrep(text string, logFilters []*regexp.Regexp, lineColor *color.Color) string {
 	matches := mergeMatches(text, logFilters)
 	if len(matches) == 0 {
-		return Format(text, outputter)
+		return Format(text, lineColor)
 	}
 
 	highlight := output.Red
-	if outputter == output.Red {
+	if lineColor == output.Red {
 		highlight = output.Yellow
 	}
 
@@ -35,7 +35,7 @@ func FormatGrep(text string, logFilters []*regexp.Regexp, outputter *color.Color
 
 	for _, match := range matches {
 		if match[0] != currentIndex {
-			greppedText.WriteString(Format(text[currentIndex:match[0]], outputter))
+			greppedText.WriteString(Format(text[currentIndex:match[0]], lineColor))
 		}
 
 		greppedText.WriteString(highlight.Sprint(text[match[0]:match[1]]))
@@ -43,7 +43,7 @@ func FormatGrep(text string, logFilters []*regexp.Regexp, outputter *color.Color
 	}
 
 	if currentIndex != len(text) {
-		greppedText.WriteString(Format(text[currentIndex:], outputter))
+		greppedText.WriteString(Format(text[currentIndex:], lineColor))
 	}
 
 	return greppedText.String()

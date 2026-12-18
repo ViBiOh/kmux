@@ -72,7 +72,7 @@ func ListerFor(kind string) (Lister, error) {
 
 func itemsName(list runtime.Object, err error) ([]string, error) {
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("list: %w", err)
 	}
 
 	items, err := meta.ExtractList(list)
@@ -102,7 +102,7 @@ func ListPods(ctx context.Context, kube client.Kube, kind, name string) ([]v1.Po
 
 	pods, err := kube.CoreV1().Pods(namespace).List(ctx, options)
 	if err != nil {
-		return nil, fmt.Errorf("get pods: %w", err)
+		return nil, fmt.Errorf("list pods: %w", err)
 	}
 
 	if filter == nil {

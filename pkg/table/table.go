@@ -3,6 +3,7 @@ package table
 import (
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -20,7 +21,7 @@ type Table struct {
 
 func New(defaultWidths []uint64) *Table {
 	return &Table{
-		widths: defaultWidths,
+		widths: slices.Clone(defaultWidths),
 	}
 }
 
@@ -35,7 +36,7 @@ func (t *Table) Format(cells []Cell) string {
 		width := t.widthFor(i, uint64(utf8.RuneCountInString(cell.content)))
 
 		if _, err := cell.printer(&builder, fmt.Sprintf("%%-%ds", width), cell.content); err != nil {
-			output.Err("", "printing table: %s", err)
+			output.Err("", "print table: %s", err)
 		}
 	}
 
@@ -73,10 +74,14 @@ func NewCell(content string) Cell {
 	}
 }
 
-func NewCellColor(content string, color *color.Color) Cell {
+func NewCellColor(content string, cellColor *color.Color) Cell {
+	if cellColor == nil {
+		return NewCell(content)
+	}
+
 	return Cell{
 		content: singleLine(content),
-		printer: color.Fprintf,
+		printer: cellColor.Fprintf,
 	}
 }
 

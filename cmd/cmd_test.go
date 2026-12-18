@@ -53,11 +53,11 @@ func TestParsePorts(t *testing.T) {
 		},
 		"non numeric local port": {
 			"http",
-			0, "", "invalid local port",
+			0, "", "parse local port",
 		},
 		"non numeric local port with a remote one": {
 			"http:80",
-			0, "", "invalid local port",
+			0, "", "parse local port",
 		},
 		"empty remote port": {
 			"8080:",
@@ -93,11 +93,11 @@ func TestParsePorts(t *testing.T) {
 		},
 		"out of range port": {
 			"70000",
-			0, "", "invalid local port",
+			0, "", "parse local port",
 		},
 		"empty": {
 			"",
-			0, "", "invalid local port",
+			0, "", "parse local port",
 		},
 	}
 
@@ -179,17 +179,13 @@ func TestScaledReplicas(t *testing.T) {
 	}
 }
 
-// TestCompileContainerFilter is not parallel, it sets the shared container flag.
 func TestCompileContainerFilter(t *testing.T) {
-	t.Cleanup(func() {
-		container = ""
-		containerRegexp = nil
-	})
+	t.Parallel()
 
 	cases := map[string]struct {
-		container string
-		wantNil   bool
-		wantErr   string
+		filter  string
+		wantNil bool
+		wantErr string
 	}{
 		"no filter": {
 			"", true, "",
@@ -204,9 +200,9 @@ func TestCompileContainerFilter(t *testing.T) {
 
 	for intention, testCase := range cases {
 		t.Run(intention, func(t *testing.T) {
-			container = testCase.container
+			t.Parallel()
 
-			err := compileContainerFilter()
+			containerRegexp, err := compileContainerFilter(testCase.filter)
 
 			if len(testCase.wantErr) != 0 {
 				require.ErrorContains(t, err, testCase.wantErr)
@@ -369,7 +365,9 @@ func TestCompleteContext(t *testing.T) {
 			t.Setenv("KUBECONFIG", testCase.envConfig)
 			viper.Set("kubeconfig", testCase.flagConfig)
 
-			defer viper.Set("kubeconfig", "")
+			t.Cleanup(func() {
+				viper.Set("kubeconfig", "")
+			})
 
 			got, directive := completeContext(nil, nil, "")
 

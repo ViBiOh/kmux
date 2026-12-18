@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"runtime"
+	"slices"
 	"sync"
 
 	"github.com/ViBiOh/kmux/pkg/client"
@@ -28,9 +29,11 @@ func (ww WrappedWatcher) ResultChan() <-chan watch.Event {
 }
 
 func WatchPods(ctx context.Context, kube client.Kube, kind, name string, labelSelector map[string]string, dryRun bool) (watch.Interface, error) {
-	var listOptions metav1.ListOptions
-	var postListFilter PodFilter
-	var err error
+	var (
+		listOptions    metav1.ListOptions
+		postListFilter PodFilter
+		err            error
+	)
 
 	namespace := kube.Namespace
 
@@ -42,12 +45,13 @@ func WatchPods(ctx context.Context, kube client.Kube, kind, name string, labelSe
 	}
 
 	if len(labelSelector) > 0 {
-		labelSelector := labelSelectorFromMaps(labelSelector)
+		extraSelector := labelSelectorFromMaps(labelSelector)
+
 		if len(listOptions.LabelSelector) > 0 {
 			listOptions.LabelSelector += ","
 		}
 
-		listOptions.LabelSelector += labelSelector
+		listOptions.LabelSelector += extraSelector
 	}
 
 	if dryRun {
@@ -113,12 +117,9 @@ func watchPodsDry(ctx context.Context, kube client.Kube, namespace string, optio
 		return nil, fmt.Errorf("list: %w", err)
 	}
 
-	items := pods.Items[:0]
-	for _, pod := range pods.Items {
-		if postListFilter == nil || postListFilter(ctx, kube, pod) {
-			items = append(items, pod)
-		}
-	}
+	items := slices.DeleteFunc(pods.Items, func(pod v1.Pod) bool {
+		return postListFilter != nil && !postListFilter(ctx, kube, pod)
+	})
 
 	podsChan := make(chan watch.Event, len(items))
 	defer close(podsChan)
