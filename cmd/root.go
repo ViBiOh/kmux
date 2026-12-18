@@ -46,7 +46,7 @@ var rootCmd = &cobra.Command{
 
 		var err error
 
-		clients, err = getKubernetesClient(viper.GetStringSlice("context"))
+		clients, err = getKubernetesClient(stringSliceSetting("context"))
 
 		return err
 	},
@@ -54,7 +54,7 @@ var rootCmd = &cobra.Command{
 		output.Close()
 		<-output.Done()
 	},
-	RunE: func(cmd *cobra.Command, args []string) error {
+	RunE: func(cmd *cobra.Command, _ []string) error {
 		return clients.Execute(cmd.Context(), func(ctx context.Context, kube client.Kube) error {
 			info, err := kube.Discovery().ServerVersion()
 			if err != nil {
@@ -68,83 +68,9 @@ var rootCmd = &cobra.Command{
 	},
 }
 
-func getKubernetesClient(contexts []string) (client.Array, error) {
-	var clientsArray client.Array
-
-	configRules := kubeConfigRules()
-
-	if len(contexts) == 0 {
-		contexts = append(contexts, "")
-	}
-
-	for _, contextName := range contexts {
-		kubeClient, err := getKubeClient(configRules, contextName)
-		if err != nil {
-			return clientsArray, fmt.Errorf("get kube client: %w", err)
-		}
-
-		clientsArray = append(clientsArray, kubeClient)
-	}
-
-	return clientsArray, nil
-}
-
-func defaultKubeConfig() string {
-	home := homedir.HomeDir()
-	if len(home) == 0 {
-		return ""
-	}
-
-	return filepath.Join(home, ".kube", "config")
-}
-
-func kubeConfigRules() *clientcmd.ClientConfigLoadingRules {
-	rules := clientcmd.NewDefaultClientConfigLoadingRules()
-
-	configured := filepath.SplitList(viper.GetString("kubeconfig"))
-	if len(configured) == 1 {
-		rules.ExplicitPath = configured[0]
-	} else if len(configured) > 1 {
-		rules.Precedence = configured
-	}
-
-	return rules
-}
-
-func getKubeClient(configRules clientcmd.ClientConfigLoader, contextName string) (client.Kube, error) {
-	configOverrides := &clientcmd.ConfigOverrides{
-		CurrentContext: contextName,
-		Context: api.Context{
-			Namespace: viper.GetString("namespace"),
-		},
-	}
-
-	clientConfig := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(configRules, configOverrides)
-
-	k8sConfig, err := clientConfig.ClientConfig()
-	if err != nil {
-		return client.Kube{}, fmt.Errorf("read kubernetes config file: %w", err)
-	}
-
-	namespace, _, err := clientConfig.Namespace()
-	if err != nil {
-		return client.Kube{}, fmt.Errorf("read configured namespace: %w", err)
-	}
-
-	clientset, err := kubernetes.NewForConfig(k8sConfig)
-	if err != nil {
-		return client.Kube{}, fmt.Errorf("create kubernetes client: %w", err)
-	}
-
-	if allNamespace {
-		namespace = ""
-	}
-
-	return client.New(contextName, namespace, k8sConfig, clientset), nil
-}
-
 func init() {
 	viper.SetEnvPrefix("KMUX")
+	viper.SetEnvKeyReplacer(strings.NewReplacer("-", "_"))
 	viper.AutomaticEnv()
 
 	flags := rootCmd.PersistentFlags()
@@ -201,13 +127,104 @@ func init() {
 	rootCmd.AddCommand(scaleCmd)
 }
 
+func Execute() {
+	routeKlog()
+
+	err := rootCmd.Execute()
+
+	var reported client.ReportedError
+
+	switch {
+	case err == nil:
+	case errors.As(err, &reported):
+		output.Exit(1)
+	default:
+		output.Fatal("%s", err)
+	}
+}
+
+func getKubernetesClient(contexts []string) (client.Array, error) {
+	configRules := kubeConfigRules()
+
+	if len(contexts) == 0 {
+		contexts = []string{""}
+	}
+
+	clientsArray := make(client.Array, 0, len(contexts))
+
+	for _, contextName := range contexts {
+		kubeClient, err := getKubeClient(configRules, contextName)
+		if err != nil {
+			return nil, fmt.Errorf("get kube client: %w", err)
+		}
+
+		clientsArray = append(clientsArray, kubeClient)
+	}
+
+	return clientsArray, nil
+}
+
+func defaultKubeConfig() string {
+	home := homedir.HomeDir()
+	if len(home) == 0 {
+		return ""
+	}
+
+	return filepath.Join(home, ".kube", "config")
+}
+
+func kubeConfigRules() *clientcmd.ClientConfigLoadingRules {
+	rules := clientcmd.NewDefaultClientConfigLoadingRules()
+
+	switch configured := filepath.SplitList(viper.GetString("kubeconfig")); {
+	case len(configured) == 1:
+		rules.ExplicitPath = configured[0]
+	case len(configured) > 1:
+		rules.Precedence = configured
+	}
+
+	return rules
+}
+
+func getKubeClient(configRules clientcmd.ClientConfigLoader, contextName string) (client.Kube, error) {
+	configOverrides := &clientcmd.ConfigOverrides{
+		CurrentContext: contextName,
+		Context: api.Context{
+			Namespace: viper.GetString("namespace"),
+		},
+	}
+
+	clientConfig := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(configRules, configOverrides)
+
+	k8sConfig, err := clientConfig.ClientConfig()
+	if err != nil {
+		return client.Kube{}, fmt.Errorf("read kubernetes config file: %w", err)
+	}
+
+	namespace, _, err := clientConfig.Namespace()
+	if err != nil {
+		return client.Kube{}, fmt.Errorf("read configured namespace: %w", err)
+	}
+
+	clientset, err := kubernetes.NewForConfig(k8sConfig)
+	if err != nil {
+		return client.Kube{}, fmt.Errorf("create kubernetes client: %w", err)
+	}
+
+	if allNamespace {
+		namespace = ""
+	}
+
+	return client.New(contextName, namespace, k8sConfig, clientset), nil
+}
+
 func completeContext(_ *cobra.Command, _ []string, _ string) ([]string, cobra.ShellCompDirective) {
 	config, err := kubeConfigRules().Load()
 	if err != nil {
 		return nil, cobra.ShellCompDirectiveError
 	}
 
-	contexts := viper.GetStringSlice("context")
+	contexts := stringSliceSetting("context")
 
 	var completeContexts []string
 
@@ -228,26 +245,10 @@ func completeNamespace(cmd *cobra.Command, _ []string, _ string) ([]string, cobr
 		return nil, cobra.ShellCompDirectiveError
 	}
 
-	clients, err = getKubernetesClient(viper.GetStringSlice("context"))
+	kubeClients, err := getKubernetesClient(stringSliceSetting("context"))
 	if err != nil {
 		return nil, cobra.ShellCompDirectiveError
 	}
 
-	return listCommonObjects(cmd.Context(), "", lister), cobra.ShellCompDirectiveDefault
-}
-
-func Execute() {
-	routeKlog()
-
-	err := rootCmd.Execute()
-
-	var reported client.ReportedError
-
-	switch {
-	case err == nil:
-	case errors.As(err, &reported):
-		output.Exit(1)
-	default:
-		output.Fatal("%s", err)
-	}
+	return listCommonObjects(cmd.Context(), kubeClients, "", allNamespace, lister), cobra.ShellCompDirectiveDefault
 }

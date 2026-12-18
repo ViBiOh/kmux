@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os/signal"
 	"regexp"
+	"strings"
 	"syscall"
 
 	"github.com/ViBiOh/kmux/pkg/resource"
@@ -36,12 +37,12 @@ func resourceCompletion(kinds ...string) func(*cobra.Command, []string, string) 
 				return nil, cobra.ShellCompDirectiveError
 			}
 
-			clients, err = getKubernetesClient(viper.GetStringSlice("context"))
+			kubeClients, err := getKubernetesClient(stringSliceSetting("context"))
 			if err != nil {
 				return nil, cobra.ShellCompDirectiveError
 			}
 
-			return listCommonObjects(cmd.Context(), viper.GetString("namespace"), lister), cobra.ShellCompDirectiveNoFileComp
+			return listCommonObjects(cmd.Context(), kubeClients, viper.GetString("namespace"), allNamespace, lister), cobra.ShellCompDirectiveNoFileComp
 
 		default:
 			return nil, cobra.ShellCompDirectiveNoFileComp
@@ -68,8 +69,28 @@ func compileContainerFilter() error {
 
 	containerRegexp, err = regexp.Compile(container)
 	if err != nil {
-		return fmt.Errorf("container filter compile: %w", err)
+		return fmt.Errorf("compile container filter: %w", err)
 	}
 
 	return nil
+}
+
+// stringSliceSetting splits values on commas, because a slice read from the environment is only
+// split on spaces while the same flag on the command line is split on commas.
+func stringSliceSetting(key string) []string {
+	return splitValues(viper.GetStringSlice(key))
+}
+
+func splitValues(values []string) []string {
+	var parts []string
+
+	for _, value := range values {
+		for part := range strings.SplitSeq(value, ",") {
+			if len(part) != 0 {
+				parts = append(parts, part)
+			}
+		}
+	}
+
+	return parts
 }

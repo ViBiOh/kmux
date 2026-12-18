@@ -2,9 +2,11 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,7 +17,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 const testNamespace = "default"
@@ -175,6 +181,11 @@ func TestScaledReplicas(t *testing.T) {
 
 // TestCompileContainerFilter is not parallel, it sets the shared container flag.
 func TestCompileContainerFilter(t *testing.T) {
+	t.Cleanup(func() {
+		container = ""
+		containerRegexp = nil
+	})
+
 	cases := map[string]struct {
 		container string
 		wantNil   bool
@@ -187,13 +198,12 @@ func TestCompileContainerFilter(t *testing.T) {
 			"^app$", false, "",
 		},
 		"invalid regexp": {
-			"[", true, "container filter compile",
+			"[", true, "compile container filter",
 		},
 	}
 
 	for intention, testCase := range cases {
 		t.Run(intention, func(t *testing.T) {
-			// not parallel, the container filter is a shared flag value
 			container = testCase.container
 
 			err := compileContainerFilter()
@@ -207,9 +217,6 @@ func TestCompileContainerFilter(t *testing.T) {
 			assert.Equal(t, testCase.wantNil, containerRegexp == nil)
 		})
 	}
-
-	container = ""
-	containerRegexp = nil
 }
 
 func TestVersion(t *testing.T) {
@@ -218,8 +225,9 @@ func TestVersion(t *testing.T) {
 	assert.NotEmpty(t, version(), "a version is always printed")
 }
 
-// TestGetNamespace is not parallel, it sets the shared all-namespaces flag.
 func TestGetNamespace(t *testing.T) {
+	t.Parallel()
+
 	kube := client.New("test", "from-context", nil, nil)
 
 	cases := map[string]struct {
@@ -243,17 +251,16 @@ func TestGetNamespace(t *testing.T) {
 
 	for intention, testCase := range cases {
 		t.Run(intention, func(t *testing.T) {
-			// not parallel, allNamespace is a shared flag value
-			allNamespace = testCase.allNamespace
-			defer func() { allNamespace = false }()
+			t.Parallel()
 
-			assert.Equal(t, testCase.want, getNamespace(kube, testCase.namespace))
+			assert.Equal(t, testCase.want, getNamespace(kube, testCase.namespace, testCase.allNamespace))
 		})
 	}
 }
 
-// TestListObjects is not parallel, it replaces the shared clients.
 func TestListObjects(t *testing.T) {
+	t.Parallel()
+
 	cases := map[string]struct {
 		clients client.Array
 		want    []string
@@ -294,32 +301,26 @@ func TestListObjects(t *testing.T) {
 	lister, err := resource.ListerFor("deployments")
 	require.NoError(t, err)
 
-	previousClients := clients
-
-	defer func() { clients = previousClients }()
-
 	for intention, testCase := range cases {
 		t.Run(intention, func(t *testing.T) {
-			clients = testCase.clients
+			t.Parallel()
 
-			assert.Equal(t, testCase.want, listCommonObjects(context.Background(), testNamespace, lister))
+			assert.Equal(t, testCase.want, listCommonObjects(t.Context(), testCase.clients, testNamespace, false, lister))
 		})
 	}
 }
 
-// TestListObjectsTimeout is not parallel, it replaces the shared clients.
 func TestListObjectsTimeout(t *testing.T) {
-	previousClients := clients
+	t.Parallel()
 
-	defer func() { clients = previousClients }()
+	kubeClients := client.Array{client.New("one", testNamespace, nil, fake.NewClientset())}
 
-	clients = client.Array{client.New("one", testNamespace, nil, fake.NewClientset())}
+	var (
+		deadline    time.Time
+		hasDeadline bool
+	)
 
-	var deadline time.Time
-
-	var hasDeadline bool
-
-	listCommonObjects(context.Background(), testNamespace, func(ctx context.Context, _ client.Kube, _ string) ([]string, error) {
+	listCommonObjects(t.Context(), kubeClients, testNamespace, false, func(ctx context.Context, _ client.Kube, _ string) ([]string, error) {
 		deadline, hasDeadline = ctx.Deadline()
 
 		return nil, nil
@@ -333,6 +334,7 @@ func TestListObjectsTimeout(t *testing.T) {
 func TestCompleteContext(t *testing.T) {
 	writeConfig := func(name string, contexts ...string) string {
 		content := "apiVersion: v1\nkind: Config\ncontexts:\n"
+
 		for _, contextName := range contexts {
 			content += "- name: " + contextName + "\n  context:\n    cluster: cluster\n    user: user\n"
 		}
@@ -373,6 +375,174 @@ func TestCompleteContext(t *testing.T) {
 
 			assert.Equal(t, cobra.ShellCompDirectiveNoFileComp, directive)
 			assert.ElementsMatch(t, testCase.want, got)
+		})
+	}
+}
+
+func TestSplitValues(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		values []string
+		want   []string
+	}{
+		"none": {
+			nil,
+			nil,
+		},
+		"from flags": {
+			[]string{"level", "severity"},
+			[]string{"level", "severity"},
+		},
+		"comma separated from the environment": {
+			[]string{"level,severity"},
+			[]string{"level", "severity"},
+		},
+		"mixed and empty parts": {
+			[]string{"level,", ",severity", "status"},
+			[]string{"level", "severity", "status"},
+		},
+	}
+
+	for intention, testCase := range cases {
+		t.Run(intention, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, testCase.want, splitValues(testCase.values))
+		})
+	}
+}
+
+func TestSettingsFromEnvironment(t *testing.T) {
+	getString := func(key string) any { return viper.GetString(key) }
+	getSlice := func(key string) any { return stringSliceSetting(key) }
+
+	cases := map[string]struct {
+		get   func(string) any
+		want  any
+		env   string
+		value string
+		key   string
+	}{
+		"kebab case flag": {
+			getString, "red",
+			"KMUX_GREP_COLOR", "red", "grep-color",
+		},
+		"comma separated list": {
+			getSlice,
+			[]string{"level", "severity"},
+			"KMUX_LEVEL_KEYS", "level,severity", "level-keys",
+		},
+		"restart user": {
+			getString, "alice",
+			"KMUX_USER", "alice", "user",
+		},
+	}
+
+	for intention, testCase := range cases {
+		t.Run(intention, func(t *testing.T) {
+			t.Setenv(testCase.env, testCase.value)
+
+			assert.Equal(t, testCase.want, testCase.get(testCase.key))
+		})
+	}
+}
+
+func TestHasLogTarget(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		args     []string
+		selector map[string]string
+		want     bool
+	}{
+		"type and name": {
+			[]string{"deploy", "web"},
+			nil,
+			true,
+		},
+		"labels only": {
+			nil,
+			map[string]string{"app": "web"},
+			true,
+		},
+		"current namespace": {
+			[]string{"namespace"},
+			nil,
+			true,
+		},
+		"type without name": {
+			[]string{"deploy"},
+			nil,
+			false,
+		},
+		"nothing": {
+			nil,
+			nil,
+			false,
+		},
+		"too many arguments": {
+			[]string{"deploy", "web", "api"},
+			nil,
+			false,
+		},
+	}
+
+	for intention, testCase := range cases {
+		t.Run(intention, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, testCase.want, hasLogTarget(testCase.args, testCase.selector))
+		})
+	}
+}
+
+func TestWaitForJobDeletion(t *testing.T) {
+	t.Parallel()
+
+	jobs := schema.GroupResource{Group: "batch", Resource: "jobs"}
+
+	cases := map[string]struct {
+		errs    []error
+		wantErr string
+	}{
+		"deleted": {
+			[]error{apierrors.NewNotFound(jobs, "batch")},
+			"",
+		},
+		"transient error then deleted": {
+			[]error{apierrors.NewInternalError(errors.New("etcd timeout")), apierrors.NewNotFound(jobs, "batch")},
+			"",
+		},
+		"forbidden stops polling": {
+			[]error{apierrors.NewForbidden(jobs, "batch", errors.New("denied"))},
+			"get job",
+		},
+	}
+
+	for intention, testCase := range cases {
+		t.Run(intention, func(t *testing.T) {
+			t.Parallel()
+
+			var calls atomic.Int64
+
+			clientset := fake.NewClientset()
+			clientset.PrependReactor("get", "jobs", func(_ k8stesting.Action) (bool, runtime.Object, error) {
+				call := int(calls.Add(1)) - 1
+
+				return true, nil, testCase.errs[min(call, len(testCase.errs)-1)]
+			})
+
+			err := waitForJobDeletion(t.Context(), client.New("test", testNamespace, nil, clientset), "batch")
+
+			if len(testCase.wantErr) != 0 {
+				require.ErrorContains(t, err, testCase.wantErr)
+
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Equal(t, int64(len(testCase.errs)), calls.Load())
 		})
 	}
 }

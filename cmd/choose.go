@@ -12,19 +12,19 @@ import (
 
 const completionTimeout = 5 * time.Second
 
-func getNamespace(kube client.Kube, namespace string) string {
+func getNamespace(kube client.Kube, namespace string, allNamespaces bool) string {
 	if len(namespace) != 0 {
 		return namespace
 	}
 
-	if !allNamespace {
+	if !allNamespaces {
 		return kube.Namespace
 	}
 
 	return ""
 }
 
-func listCommonObjects(ctx context.Context, namespace string, lister resource.Lister) []string {
+func listCommonObjects(ctx context.Context, kubeClients client.Array, namespace string, allNamespaces bool, lister resource.Lister) []string {
 	ctx, cancel := context.WithTimeout(ctx, completionTimeout)
 	defer cancel()
 
@@ -34,8 +34,8 @@ func listCommonObjects(ctx context.Context, namespace string, lister resource.Li
 
 	var successCount uint64
 
-	_ = clients.Execute(ctx, func(ctx context.Context, kube client.Kube) error {
-		items, err := lister(ctx, kube, getNamespace(kube, namespace))
+	_ = kubeClients.Execute(ctx, func(ctx context.Context, kube client.Kube) error {
+		items, err := lister(ctx, kube, getNamespace(kube, namespace, allNamespaces))
 		if err != nil {
 			return err
 		}

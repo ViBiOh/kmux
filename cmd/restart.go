@@ -4,29 +4,18 @@ import (
 	"context"
 	"encoding/json/v2"
 	"fmt"
-	"os"
 	"time"
 
 	"github.com/ViBiOh/kmux/pkg/client"
+	"github.com/ViBiOh/kmux/pkg/output"
 	"github.com/spf13/cobra"
+	"github.com/spf13/viper"
 	batchv1 "k8s.io/api/batch/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 )
-
-var user string
-
-type restartPatch struct {
-	Spec struct {
-		Template struct {
-			Metadata struct {
-				Annotations map[string]string `json:"annotations"`
-			} `json:"metadata"`
-		} `json:"template"`
-	} `json:"spec"`
-}
 
 var restartCmd = &cobra.Command{
 	Use:               "restart TYPE NAME",
@@ -50,7 +39,7 @@ var restartCmd = &cobra.Command{
 			"kmux.vibioh.fr/restartedAt": time.Now().Format(time.RFC3339),
 		}
 
-		if len(user) != 0 {
+		if user := viper.GetString("user"); len(user) != 0 {
 			patch.Spec.Template.Metadata.Annotations["kmux.vibioh.fr/restartedBy"] = user
 		}
 
@@ -92,6 +81,16 @@ var restartCmd = &cobra.Command{
 	},
 }
 
+type restartPatch struct {
+	Spec struct {
+		Template struct {
+			Metadata struct {
+				Annotations map[string]string `json:"annotations"`
+			} `json:"metadata"`
+		} `json:"template"`
+	} `json:"spec"`
+}
+
 func replaceJob(ctx context.Context, kube client.Kube, name string) error {
 	job, err := kube.BatchV1().Jobs(kube.Namespace).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
@@ -110,15 +109,17 @@ func replaceJob(ctx context.Context, kube client.Kube, name string) error {
 		Labels:      job.Labels,
 		Annotations: job.Annotations,
 	}
+
 	job.Status = batchv1.JobStatus{}
 
 	propagation := metav1.DeletePropagationBackground
+
 	if err = kube.BatchV1().Jobs(kube.Namespace).Delete(ctx, name, metav1.DeleteOptions{PropagationPolicy: &propagation}); err != nil {
 		return fmt.Errorf("delete job: %w", err)
 	}
 
 	if err = waitForJobDeletion(ctx, kube, name); err != nil {
-		return fmt.Errorf("wait for deletion: %w", err)
+		return fmt.Errorf("wait for deletion of job `%s`, it has been deleted: %w", name, err)
 	}
 
 	if _, err = kube.BatchV1().Jobs(kube.Namespace).Create(ctx, job, metav1.CreateOptions{}); err != nil {
@@ -130,16 +131,25 @@ func replaceJob(ctx context.Context, kube client.Kube, name string) error {
 
 func waitForJobDeletion(ctx context.Context, kube client.Kube, name string) error {
 	return wait.PollUntilContextTimeout(ctx, 2*time.Second, time.Minute, true, func(ctx context.Context) (bool, error) {
-		if _, err := kube.BatchV1().Jobs(kube.Namespace).Get(ctx, name, metav1.GetOptions{}); apierrors.IsNotFound(err) {
-			return true, nil
-		}
+		_, err := kube.BatchV1().Jobs(kube.Namespace).Get(ctx, name, metav1.GetOptions{})
 
-		return false, nil
+		switch {
+		case apierrors.IsNotFound(err):
+			return true, nil
+		case apierrors.IsForbidden(err), apierrors.IsUnauthorized(err):
+			return false, fmt.Errorf("get job: %w", err)
+		default:
+			return false, nil
+		}
 	})
 }
 
 func initRestart() {
 	flags := restartCmd.Flags()
 
-	flags.StringVarP(&user, "user", "u", os.Getenv("KMUX_USER"), "User added in the restartedBy annotation (read from $KMUX_USER)")
+	flags.StringP("user", "u", "", "User added in the restartedBy annotation")
+
+	if err := viper.BindPFlag("user", flags.Lookup("user")); err != nil {
+		output.Fatal("bind `user` flag: %s", err)
+	}
 }

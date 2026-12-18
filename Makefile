@@ -83,7 +83,7 @@ bench:
 ## build: Build the application.
 .PHONY: build
 build:
-	CGO_ENABLED=0 go build -ldflags="-s -w" -installsuffix nocgo -o bin/$(APP_NAME) $(MAIN_SOURCE)
+	CGO_ENABLED=0 go build -ldflags="-s -w -X github.com/ViBiOh/kmux/cmd.Version=$(shell git describe --tags --always --dirty)" -o bin/$(APP_NAME) $(MAIN_SOURCE)
 
 ## run: Locally run the application, e.g. node index.js, python -m myapp, go run myapp etc ...
 .PHONY: run

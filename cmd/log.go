@@ -24,12 +24,8 @@ var (
 	since          time.Duration
 	labelsSelector map[string]string
 
-	jsonColorKeys []string
-
 	logFilters []string
 	invertGrep bool
-
-	logColorFilter *color.Color
 )
 
 var logCmd = &cobra.Command{
@@ -38,7 +34,7 @@ var logCmd = &cobra.Command{
 	Short:             "Get logs of a given resource",
 	ValidArgsFunction: resourceCompletion(logKinds...),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if !hasLogTarget(args) {
+		if !hasLogTarget(args, labelsSelector) {
 			return errors.New("either labels, `TYPE NAME` or a namespace must be specified")
 		}
 
@@ -52,29 +48,26 @@ var logCmd = &cobra.Command{
 		logRegexes := make([]*regexp.Regexp, len(logFilters))
 
 		for index, logFilter := range logFilters {
-			var err error
-
-			logRegexes[index], err = regexp.Compile(logFilter)
+			logRegex, err := regexp.Compile(logFilter)
 			if err != nil {
 				return fmt.Errorf("compile log filter `%s`: %w", logFilter, err)
 			}
+
+			logRegexes[index] = logRegex
 		}
 
-		if grepColor := viper.GetString("grepColor"); len(grepColor) != 0 {
+		var logColorFilter *color.Color
+
+		if grepColor := viper.GetString("grep-color"); len(grepColor) != 0 {
 			if logColorFilter = log.ColorFromName(strings.ToLower(grepColor)); logColorFilter == nil {
 				return fmt.Errorf("unknown color `%s`, expected one of %s", grepColor, strings.Join(log.ColorNames(), ", "))
 			}
 		}
 
-		if levelKeys := viper.GetStringSlice("levelKeys"); len(levelKeys) != 0 {
-			jsonColorKeys = append(jsonColorKeys, levelKeys...)
-		}
-
-		if statusCodeKeys := viper.GetStringSlice("statusCodeKeys"); len(statusCodeKeys) != 0 {
-			jsonColorKeys = append(jsonColorKeys, statusCodeKeys...)
-		}
+		jsonColorKeys := slices.Concat(stringSliceSetting("level-keys"), stringSliceSetting("status-code-keys"))
 
 		var kind, name string
+
 		if len(args) > 1 {
 			kind = args[0]
 			name = args[1]
@@ -94,9 +87,9 @@ var logCmd = &cobra.Command{
 	},
 }
 
-func hasLogTarget(args []string) bool {
+func hasLogTarget(args []string, selector map[string]string) bool {
 	switch {
-	case len(args) == 2, len(labelsSelector) != 0:
+	case len(args) == 2, len(selector) != 0:
 		return true
 
 	case len(args) == 1:
@@ -116,28 +109,28 @@ func initLog() {
 	flags.BoolVarP(&dryRun, "dry-run", "d", false, "Dry-run, print only pods")
 	flags.BoolVarP(&rawOutput, "raw-output", "r", false, "Raw output, don't print context or pod prefixes")
 
-	flags.BoolVarP(&noFollow, "no-follow", "", false, "Don't follow logs")
+	flags.BoolVar(&noFollow, "no-follow", false, "Don't follow logs")
 
 	flags.StringToStringVarP(&labelsSelector, "selector", "l", nil, "Labels to filter pods")
 
 	flags.StringArrayVarP(&logFilters, "grep", "g", nil, "Regexp to filter log")
 	flags.BoolVarP(&invertGrep, "invert-match", "v", false, "Invert regexp filter matching")
 
-	flags.String("grepColor", "", "Get logs only above given color (red > yellow > green)")
+	flags.String("grep-color", "", "Get logs only above given color (red > yellow > white > green)")
 
-	if err := viper.BindPFlag("grepColor", flags.Lookup("grepColor")); err != nil {
-		output.Fatal("bind `grepColor` flag: %s", err)
+	if err := viper.BindPFlag("grep-color", flags.Lookup("grep-color")); err != nil {
+		output.Fatal("bind `grep-color` flag: %s", err)
 	}
 
-	flags.StringSlice("levelKeys", []string{"level", "severity"}, "Keys for level in JSON")
+	flags.StringSlice("level-keys", []string{"level", "severity"}, "Keys for level in JSON")
 
-	if err := viper.BindPFlag("levelKeys", flags.Lookup("levelKeys")); err != nil {
-		output.Fatal("bind `levelKeys` flag: %s", err)
+	if err := viper.BindPFlag("level-keys", flags.Lookup("level-keys")); err != nil {
+		output.Fatal("bind `level-keys` flag: %s", err)
 	}
 
-	flags.StringSlice("statusCodeKeys", []string{"status", "statusCode", "response_code", "http_status", "OriginStatus"}, "Keys for HTTP Status code in JSON")
+	flags.StringSlice("status-code-keys", []string{"status", "statusCode", "response_code", "http_status", "OriginStatus"}, "Keys for HTTP Status code in JSON")
 
-	if err := viper.BindPFlag("statusCodeKeys", flags.Lookup("statusCodeKeys")); err != nil {
-		output.Fatal("bind `statusCodeKeys` flag: %s", err)
+	if err := viper.BindPFlag("status-code-keys", flags.Lookup("status-code-keys")); err != nil {
+		output.Fatal("bind `status-code-keys` flag: %s", err)
 	}
 }
