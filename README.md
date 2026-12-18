@@ -97,7 +97,7 @@ List values (`KMUX_CONTEXT`, `KMUX_LEVEL_KEYS`, `KMUX_STATUS_CODE_KEYS`) are com
 - `log`: `get` on the given resource, `list` and `watch` on `pods`, `get` on `pods/log`, and `get` on `jobs` for a `cronjob`
 - `port-forward`: `get` on the given resource, `list` and `watch` on `pods`, `create` on `pods/portforward`
 - `image`: `get` on the given resource
-- `env`: `get` on the given resource, `list` on `pods`, `get` on `configmaps` and `secrets`, `get` on `nodes` (cluster scoped), and `get` on `jobs` for a `cronjob`
+- `env`: `get` on the given resource, `list` on `pods`, `get` on `configmaps` and `secrets`, `get` on `nodes` (cluster scoped, only to resolve an unset `limits.*` resource reference, which is left empty without it), and `get` on `jobs` for a `cronjob`
 - `restart`: `patch` on the given resource, or `get`, `delete` and `create` on `jobs`
 - `scale`: `get` and `update` on the `scale` subresource of the given resource
 

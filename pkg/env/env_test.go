@@ -1,14 +1,14 @@
 package env
 
 import (
-	"context"
+	"strings"
 	"testing"
 
 	"github.com/ViBiOh/kmux/pkg/client"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	v1 "k8s.io/api/core/v1"
-	kubeResource "k8s.io/apimachinery/pkg/api/resource"
+	apiresource "k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 )
@@ -121,7 +121,7 @@ func TestGetEnvDependencies(t *testing.T) {
 		},
 	}
 
-	configMaps, secrets := getEnvDependencies(context.Background(), newKube(objects...), []v1.Container{container})
+	configMaps, secrets := getEnvDependencies(t.Context(), newKube(objects...), []v1.Container{container})
 
 	assert.Equal(t, map[string]map[string]string{"config": {"key": "value"}}, configMaps)
 	assert.Equal(t, map[string]map[string]string{"secret": {"password": "s3cret"}}, secrets)
@@ -274,21 +274,21 @@ func TestGetEnvResourceRef(t *testing.T) {
 	container := v1.Container{
 		Resources: v1.ResourceRequirements{
 			Limits: v1.ResourceList{
-				v1.ResourceCPU:    kubeResource.MustParse("2"),
-				v1.ResourceMemory: kubeResource.MustParse("1Gi"),
+				v1.ResourceCPU:    apiresource.MustParse("2"),
+				v1.ResourceMemory: apiresource.MustParse("1Gi"),
 			},
 			Requests: v1.ResourceList{
-				v1.ResourceCPU:    kubeResource.MustParse("500m"),
-				v1.ResourceMemory: kubeResource.MustParse("512Mi"),
+				v1.ResourceCPU:    apiresource.MustParse("500m"),
+				v1.ResourceMemory: apiresource.MustParse("512Mi"),
 			},
 		},
 	}
 
 	node := v1.Node{
 		Status: v1.NodeStatus{
-			Capacity: v1.ResourceList{
-				v1.ResourceCPU:    kubeResource.MustParse("8"),
-				v1.ResourceMemory: kubeResource.MustParse("16Gi"),
+			Allocatable: v1.ResourceList{
+				v1.ResourceCPU:    apiresource.MustParse("8"),
+				v1.ResourceMemory: apiresource.MustParse("16Gi"),
 			},
 		},
 	}
@@ -296,48 +296,56 @@ func TestGetEnvResourceRef(t *testing.T) {
 	cases := map[string]struct {
 		container v1.Container
 		resource  string
-		divisor   kubeResource.Quantity
+		divisor   apiresource.Quantity
 		want      string
 	}{
 		"cpu limit": {
 			container, "limits.cpu",
-			kubeResource.Quantity{},
+			apiresource.Quantity{},
 			"2",
 		},
 		"memory limit": {
-			container, "limits.memory", kubeResource.MustParse("1Mi"),
+			container, "limits.memory",
+			apiresource.MustParse("1Mi"),
 			"1024",
 		},
 		"cpu request": {
 			container, "requests.cpu",
-			kubeResource.Quantity{},
+			apiresource.Quantity{},
 			"1",
 		},
 		"memory request": {
-			container, "requests.memory", kubeResource.MustParse("1Mi"),
+			container, "requests.memory",
+			apiresource.MustParse("1Mi"),
 			"512",
 		},
 		"cpu limit falls back on the node": {
-			v1.Container{Resources: v1.ResourceRequirements{Limits: v1.ResourceList{v1.ResourceMemory: kubeResource.MustParse("1Gi")}}},
+			v1.Container{Resources: v1.ResourceRequirements{Limits: v1.ResourceList{v1.ResourceMemory: apiresource.MustParse("1Gi")}}},
 			"limits.cpu",
-			kubeResource.Quantity{},
+			apiresource.Quantity{},
 			"8",
 		},
-		"without limits": {
+		"cpu request rounds up": {
+			v1.Container{Resources: v1.ResourceRequirements{Requests: v1.ResourceList{v1.ResourceCPU: apiresource.MustParse("1500m")}}},
+			"requests.cpu",
+			apiresource.Quantity{},
+			"2",
+		},
+		"cpu limit without any limit falls back on the node": {
 			v1.Container{},
 			"limits.cpu",
-			kubeResource.Quantity{},
-			"",
+			apiresource.Quantity{},
+			"8",
 		},
 		"without requests": {
 			v1.Container{},
 			"requests.cpu",
-			kubeResource.Quantity{},
+			apiresource.Quantity{},
 			"",
 		},
 		"unknown resource": {
 			container, "limits.gpu",
-			kubeResource.Quantity{},
+			apiresource.Quantity{},
 			"",
 		},
 	}
@@ -368,42 +376,94 @@ func TestEnvValueString(t *testing.T) {
 		},
 	}
 
-	assert.Contains(t, instance.String(), "inline")
-	assert.Equal(t, "ABC=first\nMIDD=middle\nZED=last\n", stripHeader(instance.String()))
-}
+	got := instance.String()
 
-func stripHeader(value string) string {
-	for index := range value {
-		if value[index] == '\n' {
-			return value[index+1:]
-		}
-	}
+	header, body, _ := strings.Cut(got, "\n")
 
-	return value
+	assert.Contains(t, header, "inline")
+	assert.Equal(t, "ABC=first\nMIDD=middle\nZED=last\n", body)
 }
 
 func TestGet(t *testing.T) {
 	t.Parallel()
 
-	objects := []runtime.Object{
-		&v1.Pod{
+	podWith := func(env ...v1.EnvVar) *v1.Pod {
+		return &v1.Pod{
 			Name: "standalone", Namespace: testNamespace,
 			Spec: v1.PodSpec{
-				Containers: []v1.Container{{
-					Name: "app",
-					Env: []v1.EnvVar{
-						{Name: "PLAIN", Value: "value"},
-						{Name: "NODE", ValueFrom: &v1.EnvVarSource{FieldRef: &v1.ObjectFieldSelector{FieldPath: "spec.nodeName"}}},
-					},
-				}},
-				NodeName: "node-1",
+				Containers: []v1.Container{{Name: "app", Env: env}},
+				NodeName:   "node-1",
 			},
 			Status: v1.PodStatus{Phase: v1.PodRunning},
-		},
-		&v1.Node{Name: "node-1"},
+		}
 	}
 
-	err := NewEnvGetter("pod", "standalone").Get(context.Background(), newKube(objects...))
+	plain := v1.EnvVar{Name: "PLAIN", Value: "value"}
+	nodeName := v1.EnvVar{Name: "NODE", ValueFrom: &v1.EnvVarSource{FieldRef: &v1.ObjectFieldSelector{FieldPath: "spec.nodeName"}}}
+	cpuLimit := v1.EnvVar{Name: "CPU", ValueFrom: &v1.EnvVarSource{ResourceFieldRef: &v1.ResourceFieldSelector{Resource: "limits.cpu"}}}
+	cpuRequest := v1.EnvVar{Name: "CPU", ValueFrom: &v1.EnvVarSource{ResourceFieldRef: &v1.ResourceFieldSelector{Resource: "requests.cpu"}}}
 
-	require.NoError(t, err)
+	cases := map[string]struct {
+		objects []runtime.Object
+	}{
+		"node is not read without a limit": {
+			[]runtime.Object{podWith(plain, nodeName, cpuRequest)},
+		},
+		"limit reads the node": {
+			[]runtime.Object{podWith(plain, cpuLimit), &v1.Node{Name: "node-1"}},
+		},
+		"unreadable node only leaves unset limits empty": {
+			[]runtime.Object{podWith(cpuLimit)},
+		},
+	}
+
+	for intention, testCase := range cases {
+		t.Run(intention, func(t *testing.T) {
+			t.Parallel()
+
+			require.NoError(t, NewGetter("pod", "standalone").Get(t.Context(), newKube(testCase.objects...)))
+		})
+	}
+}
+
+func TestNeedsNode(t *testing.T) {
+	t.Parallel()
+
+	resourceEnv := func(resource string) v1.EnvVar {
+		return v1.EnvVar{Name: "VALUE", ValueFrom: &v1.EnvVarSource{ResourceFieldRef: &v1.ResourceFieldSelector{Resource: resource}}}
+	}
+
+	cases := map[string]struct {
+		containers []v1.Container
+		want       bool
+	}{
+		"no container": {
+			nil,
+			false,
+		},
+		"plain values": {
+			[]v1.Container{{Env: []v1.EnvVar{{Name: "PLAIN", Value: "value"}}}},
+			false,
+		},
+		"requests only": {
+			[]v1.Container{{Env: []v1.EnvVar{resourceEnv("requests.cpu")}}},
+			false,
+		},
+		"limit": {
+			[]v1.Container{{Env: []v1.EnvVar{resourceEnv("limits.memory")}}},
+			true,
+		},
+		"limit in another container": {
+			[]v1.Container{{Env: []v1.EnvVar{resourceEnv("requests.cpu")}}, {Env: []v1.EnvVar{resourceEnv("limits.cpu")}}},
+			true,
+		},
+	}
+
+	for intention, testCase := range cases {
+		t.Run(intention, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, testCase.want, needsNode(testCase.containers))
+		})
+	}
 }

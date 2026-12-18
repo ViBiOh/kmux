@@ -7,7 +7,6 @@ import (
 	"math"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 
@@ -30,8 +29,8 @@ var (
 		v1.PodUnknown:   4,
 	}
 
-	envLabels      = regexp.MustCompile(`(?m)metadata\.labels\[["']?(.*?)["']?\]`)
-	envAnnotations = regexp.MustCompile(`(?m)metadata\.annotations\[["']?(.*?)["']?\]`)
+	envLabels      = regexp.MustCompile(`metadata\.labels\[["']?(.*?)["']?\]`)
+	envAnnotations = regexp.MustCompile(`metadata\.annotations\[["']?(.*?)["']?\]`)
 )
 
 type envValue struct {
@@ -53,50 +52,50 @@ func (ev envValue) String() string {
 	return header + strings.Join(entries, "")
 }
 
-type EnvGetter struct {
+type Getter struct {
 	containerRegexp *regexp.Regexp
 	kind            string
 	name            string
 }
 
-func NewEnvGetter(kind, name string) EnvGetter {
-	return EnvGetter{
+func NewGetter(kind, name string) Getter {
+	return Getter{
 		kind: kind,
 		name: name,
 	}
 }
 
-func (eg EnvGetter) WithContainerRegexp(containerRegexp *regexp.Regexp) EnvGetter {
-	eg.containerRegexp = containerRegexp
+func (g Getter) WithContainerRegexp(containerRegexp *regexp.Regexp) Getter {
+	g.containerRegexp = containerRegexp
 
-	return eg
+	return g
 }
 
-func (eg EnvGetter) Get(ctx context.Context, kube client.Kube) error {
-	podSpec, err := resource.GetPodSpec(ctx, kube, eg.kind, eg.name)
+func (g Getter) Get(ctx context.Context, kube client.Kube) error {
+	podSpec, err := resource.GetPodSpec(ctx, kube, g.kind, g.name)
 	if err != nil {
 		return fmt.Errorf("get pod spec: %w", err)
 	}
 
-	pods, err := resource.ListPods(ctx, kube, eg.kind, eg.name)
+	pods, err := resource.ListPods(ctx, kube, g.kind, g.name)
 	if err != nil {
 		return fmt.Errorf("list pods: %w", err)
 	}
 
 	mostLivePod := getMostLivePod(pods)
+	containers := resource.SelectedContainers(podSpec, g.containerRegexp)
 
 	var node v1.Node
 
-	if len(mostLivePod.Spec.NodeName) != 0 {
+	if len(mostLivePod.Spec.NodeName) != 0 && needsNode(containers) {
 		podNode, err := kube.CoreV1().Nodes().Get(ctx, mostLivePod.Spec.NodeName, metav1.GetOptions{})
 		if err != nil {
-			return fmt.Errorf("get node: %w", err)
+			kube.Warn("get node, unset limits are left empty: %s", err)
+		} else {
+			node = *podNode
 		}
-
-		node = *podNode
 	}
 
-	containers := resource.SelectedContainers(podSpec, eg.containerRegexp)
 	configMaps, secrets := getEnvDependencies(ctx, kube, containers)
 
 	for _, container := range containers {
@@ -163,7 +162,7 @@ func getEnv(container v1.Container, pod v1.Pod, node v1.Node, configMaps, secret
 	}
 
 	if len(container.Env) > 0 {
-		inline := make(map[string]string)
+		inline := make(map[string]string, len(container.Env))
 
 		for _, env := range container.Env {
 			inline[env.Name] = getInlineEnv(pod, container, node, env, configMaps, secrets)
@@ -176,6 +175,19 @@ func getEnv(container v1.Container, pod v1.Pod, node v1.Node, configMaps, secret
 	}
 
 	return envValues
+}
+
+// An unset limit falls back to the node allocatable.
+func needsNode(containers []v1.Container) bool {
+	for _, container := range containers {
+		for _, env := range container.Env {
+			if env.ValueFrom != nil && env.ValueFrom.ResourceFieldRef != nil && strings.HasPrefix(env.ValueFrom.ResourceFieldRef.Resource, "limits.") {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 func getEnvDependencies(ctx context.Context, kube client.Kube, containers []v1.Container) (map[string]map[string]string, map[string]map[string]string) {
@@ -272,17 +284,14 @@ func gatherEnvDependencies(containers []v1.Container) ([]string, []string) {
 }
 
 func getEnvFromSource(storage map[string]map[string]string, kind, prefix, name string, optional *bool) (string, map[string]string) {
-	content := make(map[string]string)
 	keyName := fmt.Sprintf("%s %s", kind, name)
 
 	values, ok := storage[name]
-	if !ok {
-		if isRequired(optional) {
-			content["error"] = fmt.Sprintf("<%s not optional and not found>", kind)
-
-			return keyName, content
-		}
+	if !ok && isRequired(optional) {
+		return keyName, map[string]string{"error": fmt.Sprintf("<%s not optional and not found>", kind)}
 	}
+
+	content := make(map[string]string, len(values))
 
 	for key, value := range values {
 		content[prefix+key] = value
@@ -341,12 +350,12 @@ func isRequired(optional *bool) bool {
 }
 
 func getEnvFieldRef(pod v1.Pod, field v1.ObjectFieldSelector) string {
-	if matches := envLabels.FindAllStringSubmatch(field.FieldPath, -1); len(matches) > 0 {
-		return pod.Labels[matches[0][1]]
+	if matches := envLabels.FindStringSubmatch(field.FieldPath); len(matches) > 1 {
+		return pod.Labels[matches[1]]
 	}
 
-	if matches := envAnnotations.FindAllStringSubmatch(field.FieldPath, -1); len(matches) > 0 {
-		return pod.Annotations[matches[0][1]]
+	if matches := envAnnotations.FindStringSubmatch(field.FieldPath); len(matches) > 1 {
+		return pod.Annotations[matches[1]]
 	}
 
 	switch field.FieldPath {
@@ -385,25 +394,13 @@ func getEnvFieldRef(pod v1.Pod, field v1.ObjectFieldSelector) string {
 func getEnvResourceRef(container v1.Container, node v1.Node, fieldSelector v1.ResourceFieldSelector) string {
 	switch fieldSelector.Resource {
 	case "limits.cpu":
-		if container.Resources.Limits == nil || node.Status.Capacity == nil {
-			return ""
-		}
-
-		return getResourceLimit(*container.Resources.Limits.Cpu(), *node.Status.Capacity.Cpu(), fieldSelector.Divisor)
+		return getResourceLimit(*container.Resources.Limits.Cpu(), *node.Status.Allocatable.Cpu(), fieldSelector.Divisor)
 
 	case "limits.memory":
-		if container.Resources.Limits == nil || node.Status.Capacity == nil {
-			return ""
-		}
-
-		return getResourceLimit(*container.Resources.Limits.Memory(), *node.Status.Capacity.Memory(), fieldSelector.Divisor)
+		return getResourceLimit(*container.Resources.Limits.Memory(), *node.Status.Allocatable.Memory(), fieldSelector.Divisor)
 
 	case "limits.ephemeral-storage":
-		if container.Resources.Limits == nil || node.Status.Capacity == nil {
-			return ""
-		}
-
-		return getResourceLimit(*container.Resources.Limits.StorageEphemeral(), *node.Status.Capacity.StorageEphemeral(), fieldSelector.Divisor)
+		return getResourceLimit(*container.Resources.Limits.StorageEphemeral(), *node.Status.Allocatable.StorageEphemeral(), fieldSelector.Divisor)
 
 	case "requests.cpu":
 		if container.Resources.Requests == nil {
@@ -437,29 +434,27 @@ func getResourceLimit(defined, node, divisor apiresource.Quantity) string {
 		limit = node.MilliValue()
 	}
 
-	divider := divisor.MilliValue()
-	if divider == 0 {
-		divider = 1000
+	if limit == 0 {
+		return ""
 	}
 
-	return fmt.Sprintf("%.0f", math.Ceil(float64(limit)/float64(divider)))
+	return roundedUp(limit, divisor)
 }
 
 func getResourceRequest(defined, divisor apiresource.Quantity) string {
-	limit := defined.MilliValue()
-	if limit == 0 {
+	request := defined.MilliValue()
+	if request == 0 {
 		return "0"
 	}
 
+	return roundedUp(request, divisor)
+}
+
+func roundedUp(milliValue int64, divisor apiresource.Quantity) string {
 	divider := divisor.MilliValue()
 	if divider == 0 {
 		divider = 1000
 	}
 
-	value := limit / divider
-	if value == 0 {
-		return "1"
-	}
-
-	return strconv.FormatInt(value, 10)
+	return fmt.Sprintf("%.0f", math.Ceil(float64(milliValue)/float64(divider)))
 }

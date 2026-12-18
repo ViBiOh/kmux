@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"errors"
 	"io"
+	"regexp"
 	"strings"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -79,4 +81,109 @@ func TestReadLineReadError(t *testing.T) {
 	require.ErrorIs(t, err, errRead)
 	assert.Empty(t, text)
 	assert.False(t, truncated)
+}
+
+func TestSinceSeconds(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		since time.Duration
+		want  *int64
+	}{
+		"zero is not sent": {
+			0,
+			nil,
+		},
+		"negative is not sent": {
+			-time.Hour,
+			nil,
+		},
+		"one hour": {
+			time.Hour,
+			new(int64(3600)),
+		},
+	}
+
+	for intention, testCase := range cases {
+		t.Run(intention, func(t *testing.T) {
+			t.Parallel()
+
+			got := NewLogger("deployment", "app", nil, testCase.since).sinceSeconds()
+
+			if testCase.want == nil {
+				assert.Nil(t, got)
+
+				return
+			}
+
+			require.NotNil(t, got)
+			assert.Equal(t, *testCase.want, *got)
+		})
+	}
+}
+
+func TestGrepMatch(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		filters []string
+		invert  bool
+		text    string
+		want    bool
+	}{
+		"no filter matches nothing": {
+			nil,
+			false,
+			"hello",
+			false,
+		},
+		"matching filter": {
+			[]string{"hello"},
+			false,
+			"hello world",
+			true,
+		},
+		"non matching filter": {
+			[]string{"nope"},
+			false,
+			"hello world",
+			false,
+		},
+		"any filter matches": {
+			[]string{"nope", "world"},
+			false,
+			"hello world",
+			true,
+		},
+		"inverted match is excluded": {
+			[]string{"hello"},
+			true,
+			"hello world",
+			false,
+		},
+		"inverted non match is kept": {
+			[]string{"nope"},
+			true,
+			"hello world",
+			true,
+		},
+	}
+
+	for intention, testCase := range cases {
+		t.Run(intention, func(t *testing.T) {
+			t.Parallel()
+
+			filters := make([]*regexp.Regexp, 0, len(testCase.filters))
+
+			for _, filter := range testCase.filters {
+				filters = append(filters, regexp.MustCompile(filter))
+			}
+
+			instance := NewLogger("deployment", "app", nil, time.Hour).
+				WithLogRegexes(filters).
+				WithInvertRegexp(testCase.invert)
+
+			assert.Equal(t, testCase.want, instance.grepMatch(testCase.text))
+		})
+	}
 }

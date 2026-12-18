@@ -29,16 +29,12 @@ func (ww WrappedWatcher) ResultChan() <-chan watch.Event {
 }
 
 func WatchPods(ctx context.Context, kube client.Kube, kind, name string, labelSelector map[string]string, dryRun bool) (watch.Interface, error) {
-	var (
-		listOptions    metav1.ListOptions
-		postListFilter PodFilter
-		err            error
-	)
-
-	namespace := kube.Namespace
+	selector := PodsSelector{Namespace: kube.Namespace}
 
 	if len(kind) > 0 && len(name) > 0 {
-		namespace, listOptions, postListFilter, err = GetPodsSelector(ctx, kube, kind, name)
+		var err error
+
+		selector, err = GetPodsSelector(ctx, kube, kind, name)
 		if err != nil {
 			return nil, fmt.Errorf("get list options: %w", err)
 		}
@@ -47,20 +43,20 @@ func WatchPods(ctx context.Context, kube client.Kube, kind, name string, labelSe
 	if len(labelSelector) > 0 {
 		extraSelector := labelSelectorFromMaps(labelSelector)
 
-		if len(listOptions.LabelSelector) > 0 {
-			listOptions.LabelSelector += ","
+		if len(selector.Options.LabelSelector) > 0 {
+			selector.Options.LabelSelector += ","
 		}
 
-		listOptions.LabelSelector += extraSelector
+		selector.Options.LabelSelector += extraSelector
 	}
 
 	if dryRun {
-		return watchPodsDry(ctx, kube, namespace, listOptions, postListFilter)
+		return watchPodsDry(ctx, kube, selector.Namespace, selector.Options, selector.Filter)
 	}
 
-	listOptions.Watch = true
+	selector.Options.Watch = true
 
-	return watchPods(ctx, kube, namespace, listOptions, postListFilter)
+	return watchPods(ctx, kube, selector.Namespace, selector.Options, selector.Filter)
 }
 
 func watchPods(ctx context.Context, kube client.Kube, namespace string, options metav1.ListOptions, postListFilter PodFilter) (watch.Interface, error) {

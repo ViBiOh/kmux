@@ -18,15 +18,15 @@ var envCmd = &cobra.Command{
 		kind := args[0]
 		name := args[1]
 
-		ctx, cancel := commandContext(cmd)
-		defer cancel()
-
 		containerRegexp, err := compileContainerFilter(containerFilter)
 		if err != nil {
 			return err
 		}
 
-		envGetter := env.NewEnvGetter(kind, name).
+		ctx, cancel := commandContext(cmd)
+		defer cancel()
+
+		envGetter := env.NewGetter(kind, name).
 			WithContainerRegexp(containerRegexp)
 
 		return clients.Execute(ctx, envGetter.Get)

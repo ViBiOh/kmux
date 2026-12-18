@@ -9,7 +9,6 @@ import (
 	"github.com/ViBiOh/kmux/pkg/client"
 	"github.com/ViBiOh/kmux/pkg/resource"
 	"github.com/spf13/cobra"
-	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 var (
@@ -62,31 +61,7 @@ var scaleCmd = &cobra.Command{
 
 			kube.Std("Scale from %d to %d", oldReplicas, scale.Spec.Replicas)
 
-			switch kind {
-			case "deploy", "deployment", "deployments":
-				if _, err := kube.AppsV1().Deployments(kube.Namespace).UpdateScale(ctx, name, scale, v1.UpdateOptions{}); err != nil {
-					return fmt.Errorf("update deployment scale: %w", err)
-				}
-
-				return nil
-
-			case "rs", "replicaset", "replicasets":
-				if _, err := kube.AppsV1().ReplicaSets(kube.Namespace).UpdateScale(ctx, name, scale, v1.UpdateOptions{}); err != nil {
-					return fmt.Errorf("update replicaset scale: %w", err)
-				}
-
-				return nil
-
-			case "sts", "statefulset", "statefulsets":
-				if _, err := kube.AppsV1().StatefulSets(kube.Namespace).UpdateScale(ctx, name, scale, v1.UpdateOptions{}); err != nil {
-					return fmt.Errorf("update statefulset scale: %w", err)
-				}
-
-				return nil
-
-			default:
-				return fmt.Errorf("unhandled resource type `%s` for scale", kind)
-			}
+			return resource.UpdateScale(ctx, kube, kind, name, scale)
 		})
 	},
 }
@@ -107,6 +82,6 @@ func scaledReplicas(current int32, factor float64) (int32, error) {
 func initScale() {
 	flags := scaleCmd.Flags()
 
-	flags.Float64VarP(&scaleFactor, "factor", "", 1, "Scale factor, e.g. 0 to go down to zero, 1.5 for 50% more, 2 to double the size")
-	flags.BoolVarP(&scaleForce, "force", "", false, "Acknowledge downscaling to zero")
+	flags.Float64Var(&scaleFactor, "factor", 1, "Scale factor, e.g. 0 to go down to zero, 1.5 for 50% more, 2 to double the size")
+	flags.BoolVar(&scaleForce, "force", false, "Acknowledge downscaling to zero")
 }

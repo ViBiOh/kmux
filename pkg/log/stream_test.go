@@ -2,10 +2,8 @@ package log
 
 import (
 	"context"
-	"regexp"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -17,18 +15,18 @@ func TestStreamSetAdd(t *testing.T) {
 
 	instance := newStreamSet()
 
-	first, ok := instance.add(context.Background(), types.UID("pod-1"), "app")
+	first, ok := instance.add(t.Context(), types.UID("pod-1"), "app")
 	require.True(t, ok)
 	require.NotNil(t, first)
 
-	_, ok = instance.add(context.Background(), types.UID("pod-1"), "app")
+	_, ok = instance.add(t.Context(), types.UID("pod-1"), "app")
 	assert.False(t, ok, "the same container must not be streamed twice")
 
-	second, ok := instance.add(context.Background(), types.UID("pod-1"), "sidecar")
+	second, ok := instance.add(t.Context(), types.UID("pod-1"), "sidecar")
 	require.True(t, ok, "each container of a pod has its own stream")
 	require.NotNil(t, second)
 
-	_, ok = instance.add(context.Background(), types.UID("pod-2"), "app")
+	_, ok = instance.add(t.Context(), types.UID("pod-2"), "app")
 	assert.True(t, ok)
 }
 
@@ -37,24 +35,26 @@ func TestStreamSetCancelPod(t *testing.T) {
 
 	instance := newStreamSet()
 
-	appCtx, ok := instance.add(context.Background(), types.UID("pod-1"), "app")
+	appCtx, ok := instance.add(t.Context(), types.UID("pod-1"), "app")
 	require.True(t, ok)
 
-	sidecarCtx, ok := instance.add(context.Background(), types.UID("pod-1"), "sidecar")
+	sidecarCtx, ok := instance.add(t.Context(), types.UID("pod-1"), "sidecar")
 	require.True(t, ok)
 
-	otherCtx, ok := instance.add(context.Background(), types.UID("pod-2"), "app")
+	otherCtx, ok := instance.add(t.Context(), types.UID("pod-2"), "app")
 	require.True(t, ok)
 
-	assert.True(t, instance.cancelPod(types.UID("pod-1")), "streams were running")
+	instance.cancelPod(types.UID("pod-1"))
 
-	assert.Error(t, appCtx.Err(), "every container of the pod is cancelled")
-	assert.Error(t, sidecarCtx.Err())
-	assert.NoError(t, otherCtx.Err(), "other pods are untouched")
+	require.Error(t, appCtx.Err(), "every container of the pod is cancelled")
+	require.Error(t, sidecarCtx.Err())
+	require.NoError(t, otherCtx.Err(), "other pods are untouched")
 
-	assert.False(t, instance.cancelPod(types.UID("pod-1")), "nothing is left to cancel")
+	assert.NotPanics(t, func() {
+		instance.cancelPod(types.UID("pod-1"))
+	}, "nothing is left to cancel")
 
-	_, ok = instance.add(context.Background(), types.UID("pod-1"), "app")
+	_, ok = instance.add(t.Context(), types.UID("pod-1"), "app")
 	assert.True(t, ok, "a cancelled stream can be opened again")
 }
 
@@ -63,12 +63,12 @@ func TestStreamSetRemove(t *testing.T) {
 
 	instance := newStreamSet()
 
-	streamCtx, ok := instance.add(context.Background(), types.UID("pod-1"), "app")
+	streamCtx, ok := instance.add(t.Context(), types.UID("pod-1"), "app")
 	require.True(t, ok)
 
 	instance.remove(types.UID("pod-1"), "app")
 
-	assert.Error(t, streamCtx.Err(), "removing cancels the stream")
+	require.Error(t, streamCtx.Err(), "removing cancels the stream")
 
 	assert.NotPanics(t, func() {
 		instance.remove(types.UID("pod-1"), "app")
@@ -80,11 +80,56 @@ func TestStreamSetTerminal(t *testing.T) {
 
 	instance := newStreamSet()
 
-	assert.False(t, instance.isTerminal(types.UID("pod-1")))
-	assert.True(t, instance.markTerminal(types.UID("pod-1")), "first terminal event")
-	assert.False(t, instance.markTerminal(types.UID("pod-1")), "every other terminal event")
-	assert.True(t, instance.isTerminal(types.UID("pod-1")))
-	assert.False(t, instance.isTerminal(types.UID("pod-2")))
+	instance.markTerminal(types.UID("pod-1"))
+
+	assert.False(t, instance.claimStream(types.UID("pod-1"), false), "a terminal pod is not streamed again")
+	assert.True(t, instance.claimStream(types.UID("pod-2"), false))
+}
+
+func TestStreamSetClaimStream(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		liveStream   bool
+		isTerminated bool
+		want         bool
+		wantAgain    bool
+	}{
+		"running pod": {
+			want: true, wantAgain: true,
+		},
+		"finished pod without stream is read once": {
+			isTerminated: true, want: true,
+		},
+		"finished pod keeps its live stream to the end": {
+			liveStream: true, isTerminated: true,
+		},
+	}
+
+	for intention, testCase := range cases {
+		t.Run(intention, func(t *testing.T) {
+			t.Parallel()
+
+			instance := newStreamSet()
+			pod := types.UID("pod-1")
+
+			var streamCtx context.Context
+
+			if testCase.liveStream {
+				var ok bool
+
+				streamCtx, ok = instance.add(t.Context(), pod, "app")
+				require.True(t, ok)
+			}
+
+			assert.Equal(t, testCase.want, instance.claimStream(pod, testCase.isTerminated))
+			assert.Equal(t, testCase.wantAgain, instance.claimStream(pod, testCase.isTerminated))
+
+			if streamCtx != nil {
+				assert.NoError(t, streamCtx.Err(), "the live stream is not cancelled")
+			}
+		})
+	}
 }
 
 func TestStreamSetConcurrently(t *testing.T) {
@@ -92,15 +137,15 @@ func TestStreamSetConcurrently(t *testing.T) {
 
 	instance := newStreamSet()
 
-	var wg sync.WaitGroup
+	var waitGroup sync.WaitGroup
 
 	var added sync.Map
 
 	for index := range 16 {
-		wg.Go(func() {
+		waitGroup.Go(func() {
 			pod := types.UID("pod-" + string(rune('a'+index%4)))
 
-			if _, ok := instance.add(context.Background(), pod, "app"); ok {
+			if _, ok := instance.add(t.Context(), pod, "app"); ok {
 				added.Store(index, true)
 			}
 
@@ -109,7 +154,7 @@ func TestStreamSetConcurrently(t *testing.T) {
 		})
 	}
 
-	wg.Wait()
+	waitGroup.Wait()
 
 	var count int
 
@@ -121,108 +166,4 @@ func TestStreamSetConcurrently(t *testing.T) {
 
 	assert.LessOrEqual(t, count, 16)
 	assert.NotZero(t, count)
-}
-
-func TestSinceSeconds(t *testing.T) {
-	t.Parallel()
-
-	cases := map[string]struct {
-		since time.Duration
-		want  *int64
-	}{
-		"zero is not sent": {
-			0,
-			nil,
-		},
-		"negative is not sent": {
-			-time.Hour,
-			nil,
-		},
-		"one hour": {
-			time.Hour,
-			new(int64(3600)),
-		},
-	}
-
-	for intention, testCase := range cases {
-		t.Run(intention, func(t *testing.T) {
-			t.Parallel()
-
-			got := NewLogger("deployment", "app", nil, testCase.since).sinceSeconds()
-
-			if testCase.want == nil {
-				assert.Nil(t, got)
-
-				return
-			}
-
-			require.NotNil(t, got)
-			assert.Equal(t, *testCase.want, *got)
-		})
-	}
-}
-
-func TestGrepMatch(t *testing.T) {
-	t.Parallel()
-
-	cases := map[string]struct {
-		filters []string
-		invert  bool
-		text    string
-		want    bool
-	}{
-		"no filter matches nothing": {
-			nil,
-			false,
-			"hello",
-			false,
-		},
-		"matching filter": {
-			[]string{"hello"},
-			false,
-			"hello world",
-			true,
-		},
-		"non matching filter": {
-			[]string{"nope"},
-			false,
-			"hello world",
-			false,
-		},
-		"any filter matches": {
-			[]string{"nope", "world"},
-			false,
-			"hello world",
-			true,
-		},
-		"inverted match is excluded": {
-			[]string{"hello"},
-			true,
-			"hello world",
-			false,
-		},
-		"inverted non match is kept": {
-			[]string{"nope"},
-			true,
-			"hello world",
-			true,
-		},
-	}
-
-	for intention, testCase := range cases {
-		t.Run(intention, func(t *testing.T) {
-			t.Parallel()
-
-			filters := make([]*regexp.Regexp, 0, len(testCase.filters))
-			for _, filter := range testCase.filters {
-				filters = append(filters, regexp.MustCompile(filter))
-			}
-
-			instance := NewLogger("deployment", "app", nil, time.Hour).
-				WithLogRegexes(filters).
-				WithInvertRegexp(testCase.invert)
-
-			assert.Equal(t, testCase.want, instance.grepMatch(testCase.text))
-		})
-	}
 }

@@ -95,24 +95,24 @@ func itemsName(list runtime.Object, err error) ([]string, error) {
 }
 
 func ListPods(ctx context.Context, kube client.Kube, kind, name string) ([]v1.Pod, error) {
-	namespace, options, filter, err := GetPodsSelector(ctx, kube, kind, name)
+	selector, err := GetPodsSelector(ctx, kube, kind, name)
 	if err != nil {
 		return nil, fmt.Errorf("get pods selector: %w", err)
 	}
 
-	pods, err := kube.CoreV1().Pods(namespace).List(ctx, options)
+	pods, err := kube.CoreV1().Pods(selector.Namespace).List(ctx, selector.Options)
 	if err != nil {
 		return nil, fmt.Errorf("list pods: %w", err)
 	}
 
-	if filter == nil {
+	if selector.Filter == nil {
 		return pods.Items, nil
 	}
 
 	var output []v1.Pod
 
 	for _, pod := range pods.Items {
-		if filter(ctx, kube, pod) {
+		if selector.Filter(ctx, kube, pod) {
 			output = append(output, pod)
 		}
 	}

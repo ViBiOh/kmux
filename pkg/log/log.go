@@ -114,24 +114,18 @@ func (l Logger) Log(ctx context.Context, kube client.Kube) error {
 			continue
 		}
 
-		isTerminated := pod.Status.Phase == v1.PodSucceeded || pod.Status.Phase == v1.PodFailed
-		isGone := event.Type == watch.Deleted
-
-		if isGone || isTerminated {
-			if !streams.markTerminal(pod.UID) {
-				continue
-			}
-
-			if streams.cancelPod(pod.UID) || !isTerminated {
-				continue
-			}
-
-			l.handlePod(ctx, kube, streams, &streaming, *pod)
+		if event.Type == watch.Deleted {
+			streams.markTerminal(pod.UID)
+			streams.cancelPod(pod.UID)
 
 			continue
 		}
 
-		if pod.Status.Phase == v1.PodPending || streams.isTerminal(pod.UID) {
+		if pod.Status.Phase == v1.PodPending || pod.Status.Phase == v1.PodUnknown {
+			continue
+		}
+
+		if !streams.claimStream(pod.UID, pod.Status.Phase == v1.PodSucceeded || pod.Status.Phase == v1.PodFailed) {
 			continue
 		}
 

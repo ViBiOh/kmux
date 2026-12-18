@@ -2,6 +2,7 @@ package resource
 
 import (
 	"context"
+	"errors"
 	"regexp"
 	goruntime "runtime"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv1 "k8s.io/api/autoscaling/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -87,6 +89,7 @@ func TestSelectedContainers(t *testing.T) {
 			got := SelectedContainers(spec, testCase.filter)
 
 			names := make([]string, 0, len(got))
+
 			for _, container := range got {
 				names = append(names, container.Name)
 			}
@@ -141,7 +144,7 @@ func TestListerFor(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, lister)
 
-			got, err := lister(context.Background(), newKube(objects...), testNamespace)
+			got, err := lister(t.Context(), newKube(objects...), testNamespace)
 			require.NoError(t, err)
 
 			assert.ElementsMatch(t, testCase.want, got)
@@ -225,6 +228,7 @@ func TestGetPodsSelector(t *testing.T) {
 			Name: "web-svc", Namespace: testNamespace,
 			Spec: v1.ServiceSpec{Selector: map[string]string{"app": "web"}},
 		},
+		&batchv1.CronJob{Name: "nightly", Namespace: testNamespace},
 	}
 
 	cases := map[string]struct {
@@ -237,48 +241,56 @@ func TestGetPodsSelector(t *testing.T) {
 		wantErr           string
 	}{
 		"deployment": {
-			"deployment", "web",
-			testNamespace, "app=web", "", false, "",
+			kind: "deployment", name: "web",
+			wantNamespace: testNamespace, wantLabelSelector: "app=web",
 		},
 		"deployment without selector": {
-			"deployment", "no-selector",
-			testNamespace, "", "", false, "has no selector",
+			kind: "deployment", name: "no-selector",
+			wantErr: "has no selector",
 		},
 		"missing deployment": {
-			"deployment", "unknown",
-			"", "", "", false, "not found",
+			kind: "deployment", name: "unknown",
+			wantErr: "not found",
 		},
 		"service": {
-			"svc", "web-svc",
-			testNamespace, "app=web", "", false, "",
+			kind: "svc", name: "web-svc",
+			wantNamespace: testNamespace, wantLabelSelector: "app=web",
 		},
 		"missing service": {
-			"svc", "unknown",
-			"", "", "", false, "get service",
+			kind: "svc", name: "unknown",
+			wantErr: "get service",
+		},
+		"cronjob": {
+			kind: "cj", name: "nightly",
+			wantNamespace: testNamespace, wantLabelSelector: "job-name", wantFilter: true,
+		},
+		"missing cronjob": {
+			kind: "cronjob", name: "unknown",
+			wantErr: "get cronjob",
 		},
 		"pod": {
-			"pod", "web-123",
-			testNamespace, "", "metadata.name=web-123", false, "",
+			kind: "pod", name: "web-123",
+			wantNamespace: testNamespace, wantFieldSelector: "metadata.name=web-123",
 		},
 		"pod name is escaped": {
-			"pod", "web,spec.nodeName=node-1",
-			testNamespace, "", `metadata.name=web\,spec.nodeName\=node-1`, false, "",
+			kind: "pod", name: "web,spec.nodeName=node-1",
+			wantNamespace: testNamespace, wantFieldSelector: `metadata.name=web\,spec.nodeName\=node-1`,
 		},
 		"node": {
-			"node", "node-1",
-			testNamespace, "", "spec.nodeName=node-1", false, "",
+			kind: "node", name: "node-1",
+			wantNamespace: testNamespace, wantFieldSelector: "spec.nodeName=node-1",
 		},
 		"namespace defaults to the context one": {
-			"ns", "",
-			testNamespace, "", "", false, "",
+			kind:          "ns",
+			wantNamespace: testNamespace,
 		},
 		"namespace by name": {
-			"namespace", "other",
-			"other", "", "", false, "",
+			kind: "namespace", name: "other",
+			wantNamespace: "other",
 		},
 		"unhandled kind": {
-			"configmap", "name",
-			"", "", "", false, "unhandled resource type",
+			kind: "configmap", name: "name",
+			wantErr: "unhandled resource type",
 		},
 	}
 
@@ -286,7 +298,7 @@ func TestGetPodsSelector(t *testing.T) {
 		t.Run(intention, func(t *testing.T) {
 			t.Parallel()
 
-			namespace, options, filter, err := GetPodsSelector(context.Background(), newKube(objects...), testCase.kind, testCase.name)
+			selector, err := GetPodsSelector(t.Context(), newKube(objects...), testCase.kind, testCase.name)
 
 			if len(testCase.wantErr) != 0 {
 				assert.ErrorContains(t, err, testCase.wantErr)
@@ -295,10 +307,10 @@ func TestGetPodsSelector(t *testing.T) {
 			}
 
 			require.NoError(t, err)
-			assert.Equal(t, testCase.wantNamespace, namespace)
-			assert.Equal(t, testCase.wantLabelSelector, options.LabelSelector)
-			assert.Equal(t, testCase.wantFieldSelector, options.FieldSelector)
-			assert.Equal(t, testCase.wantFilter, filter != nil)
+			assert.Equal(t, testCase.wantNamespace, selector.Namespace)
+			assert.Equal(t, testCase.wantLabelSelector, selector.Options.LabelSelector)
+			assert.Equal(t, testCase.wantFieldSelector, selector.Options.FieldSelector)
+			assert.Equal(t, testCase.wantFilter, selector.Filter != nil)
 		})
 	}
 }
@@ -359,13 +371,11 @@ func TestCronJobPodFilter(t *testing.T) {
 			kube := newKube(cronjob, owned, foreign)
 			filter := cronJobPodFilter(cronjob)
 
-			assert.Equal(t, testCase.want, filter(context.Background(), kube, testCase.pod))
+			assert.Equal(t, testCase.want, filter(t.Context(), kube, testCase.pod))
 		})
 	}
 }
 
-// TestCronJobPodFilterCaches makes sure jobs are resolved once, the filter runs
-// for every pod of every event.
 func TestCronJobPodFilterCaches(t *testing.T) {
 	t.Parallel()
 
@@ -391,7 +401,7 @@ func TestCronJobPodFilterCaches(t *testing.T) {
 	}
 
 	for range 5 {
-		assert.True(t, filter(context.Background(), kube, pod))
+		assert.True(t, filter(t.Context(), kube, pod))
 	}
 
 	var jobGets int
@@ -420,10 +430,11 @@ func TestListPods(t *testing.T) {
 		&v1.Pod{Name: "api-1", Namespace: testNamespace, Labels: map[string]string{"app": "api"}},
 	}
 
-	pods, err := ListPods(context.Background(), newKube(objects...), "deployment", "web")
+	pods, err := ListPods(t.Context(), newKube(objects...), "deployment", "web")
 	require.NoError(t, err)
 
 	names := make([]string, 0, len(pods))
+
 	for _, pod := range pods {
 		names = append(names, pod.Name)
 	}
@@ -436,12 +447,13 @@ func TestWatchPodsStopUnblocksFilter(t *testing.T) {
 
 	fakeWatcher := watch.NewFake()
 	clientset := fake.NewClientset()
+
 	clientset.PrependWatchReactor("pods", kubetesting.DefaultWatchReactor(fakeWatcher, nil))
 
 	kube := client.New("one", testNamespace, nil, clientset)
 	filter := func(context.Context, client.Kube, v1.Pod) bool { return true }
 
-	watcher, err := watchPods(context.Background(), kube, testNamespace, metav1.ListOptions{}, filter)
+	watcher, err := watchPods(t.Context(), kube, testNamespace, metav1.ListOptions{}, filter)
 	require.NoError(t, err)
 
 	// the buffer fills up and one more event is held by the forwarding goroutine, nobody reads
@@ -463,5 +475,165 @@ func TestWatchPodsStopUnblocksFilter(t *testing.T) {
 		case <-timeout:
 			require.Fail(t, "result channel is still open after Stop")
 		}
+	}
+}
+
+func TestGetScale(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		kind         string
+		reactorErr   error
+		wantResource string
+		wantErr      string
+	}{
+		"deploy": {
+			"deploy", nil, "deployments", "",
+		},
+		"deployments": {
+			"deployments", nil, "deployments", "",
+		},
+		"rs": {
+			"rs", nil, "replicasets", "",
+		},
+		"replicaset": {
+			"replicaset", nil, "replicasets", "",
+		},
+		"sts": {
+			"sts", nil, "statefulsets", "",
+		},
+		"statefulsets": {
+			"statefulsets", nil, "statefulsets", "",
+		},
+		"api error": {
+			"deploy", errors.New("forbidden"), "deployments", "get deployment scale: forbidden",
+		},
+		"unhandled kind": {
+			"pod", nil, "", "unhandled resource type `pod`",
+		},
+	}
+
+	for intention, testCase := range cases {
+		t.Run(intention, func(t *testing.T) {
+			t.Parallel()
+
+			clientset := fake.NewClientset()
+
+			var requested string
+
+			clientset.PrependReactor("get", "*", func(action kubetesting.Action) (bool, runtime.Object, error) {
+				if action.GetSubresource() != "scale" {
+					return false, nil, nil
+				}
+
+				requested = action.GetResource().Resource
+
+				getAction, ok := action.(kubetesting.GetAction)
+				require.True(t, ok)
+
+				assert.Equal(t, testNamespace, getAction.GetNamespace())
+				assert.Equal(t, "app", getAction.GetName())
+
+				return true, &autoscalingv1.Scale{Spec: autoscalingv1.ScaleSpec{Replicas: 7}}, testCase.reactorErr
+			})
+
+			kube := client.New("test", testNamespace, nil, clientset)
+
+			scale, err := GetScale(t.Context(), kube, testCase.kind, "app")
+
+			assert.Equal(t, testCase.wantResource, requested)
+
+			if len(testCase.wantErr) != 0 {
+				assert.ErrorContains(t, err, testCase.wantErr)
+
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Equal(t, int32(7), scale.Spec.Replicas)
+		})
+	}
+}
+
+func TestUpdateScale(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		kind         string
+		reactorErr   error
+		wantResource string
+		wantErr      string
+	}{
+		"deploy": {
+			"deploy", nil, "deployments", "",
+		},
+		"deployments": {
+			"deployments", nil, "deployments", "",
+		},
+		"rs": {
+			"rs", nil, "replicasets", "",
+		},
+		"replicaset": {
+			"replicaset", nil, "replicasets", "",
+		},
+		"sts": {
+			"sts", nil, "statefulsets", "",
+		},
+		"statefulsets": {
+			"statefulsets", nil, "statefulsets", "",
+		},
+		"api error": {
+			"sts", errors.New("conflict"), "statefulsets", "update statefulset scale: conflict",
+		},
+		"unhandled kind": {
+			"pod", nil, "", "unhandled resource type `pod`",
+		},
+	}
+
+	for intention, testCase := range cases {
+		t.Run(intention, func(t *testing.T) {
+			t.Parallel()
+
+			clientset := fake.NewClientset()
+
+			var (
+				updated string
+				sent    *autoscalingv1.Scale
+			)
+
+			clientset.PrependReactor("update", "*", func(action kubetesting.Action) (bool, runtime.Object, error) {
+				if action.GetSubresource() != "scale" {
+					return false, nil, nil
+				}
+
+				updated = action.GetResource().Resource
+
+				updateAction, ok := action.(kubetesting.UpdateAction)
+				require.True(t, ok)
+
+				assert.Equal(t, testNamespace, updateAction.GetNamespace())
+
+				sent, ok = updateAction.GetObject().(*autoscalingv1.Scale)
+				require.True(t, ok)
+
+				return true, sent, testCase.reactorErr
+			})
+
+			kube := client.New("test", testNamespace, nil, clientset)
+			scale := &autoscalingv1.Scale{Spec: autoscalingv1.ScaleSpec{Replicas: 5}}
+
+			err := UpdateScale(t.Context(), kube, testCase.kind, "app", scale)
+
+			assert.Equal(t, testCase.wantResource, updated)
+
+			if len(testCase.wantErr) != 0 {
+				assert.ErrorContains(t, err, testCase.wantErr)
+
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Equal(t, scale, sent)
+		})
 	}
 }

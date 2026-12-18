@@ -54,7 +54,7 @@ func (ss *streamSet) remove(pod types.UID, container string) {
 	}
 }
 
-func (ss *streamSet) cancelPod(pod types.UID) bool {
+func (ss *streamSet) cancelPod(pod types.UID) {
 	ss.mutex.Lock()
 
 	var cancels []context.CancelFunc
@@ -72,11 +72,18 @@ func (ss *streamSet) cancelPod(pod types.UID) bool {
 	for _, cancel := range cancels {
 		cancel()
 	}
-
-	return len(cancels) > 0
 }
 
-func (ss *streamSet) markTerminal(pod types.UID) bool {
+func (ss *streamSet) markTerminal(pod types.UID) {
+	ss.mutex.Lock()
+	defer ss.mutex.Unlock()
+
+	ss.terminal[pod] = true
+}
+
+// claimStream keeps the live streams of a finished pod open, the API server ends them once the
+// last lines are sent. A finished pod without a live stream gets its logs read once.
+func (ss *streamSet) claimStream(pod types.UID, isTerminated bool) bool {
 	ss.mutex.Lock()
 	defer ss.mutex.Unlock()
 
@@ -84,14 +91,17 @@ func (ss *streamSet) markTerminal(pod types.UID) bool {
 		return false
 	}
 
+	if !isTerminated {
+		return true
+	}
+
 	ss.terminal[pod] = true
 
+	for key := range ss.streams {
+		if key.pod == pod {
+			return false
+		}
+	}
+
 	return true
-}
-
-func (ss *streamSet) isTerminal(pod types.UID) bool {
-	ss.mutex.Lock()
-	defer ss.mutex.Unlock()
-
-	return ss.terminal[pod]
 }

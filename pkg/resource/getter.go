@@ -7,7 +7,6 @@ import (
 	"sync"
 
 	"github.com/ViBiOh/kmux/pkg/client"
-	autoscalingv1 "k8s.io/api/autoscaling/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -16,33 +15,6 @@ import (
 )
 
 type PodFilter func(context.Context, client.Kube, v1.Pod) bool
-
-func GetScale(ctx context.Context, kube client.Kube, kind, name string) (*autoscalingv1.Scale, error) {
-	var (
-		scale *autoscalingv1.Scale
-		err   error
-	)
-
-	switch kind {
-	case "deploy", "deployment", "deployments":
-		scale, err = kube.AppsV1().Deployments(kube.Namespace).GetScale(ctx, name, metav1.GetOptions{})
-
-	case "rs", "replicaset", "replicasets":
-		scale, err = kube.AppsV1().ReplicaSets(kube.Namespace).GetScale(ctx, name, metav1.GetOptions{})
-
-	case "sts", "statefulset", "statefulsets":
-		scale, err = kube.AppsV1().StatefulSets(kube.Namespace).GetScale(ctx, name, metav1.GetOptions{})
-
-	default:
-		return nil, unhandledError(kind)
-	}
-
-	if err != nil {
-		return nil, fmt.Errorf("get scale: %w", err)
-	}
-
-	return scale, nil
-}
 
 func GetPodSpec(ctx context.Context, kube client.Kube, kind, name string) (v1.PodSpec, error) {
 	switch kind {
@@ -107,52 +79,58 @@ func GetPodSpec(ctx context.Context, kube client.Kube, kind, name string) (v1.Po
 	}
 }
 
-func GetPodsSelector(ctx context.Context, kube client.Kube, kind, name string) (string, metav1.ListOptions, PodFilter, error) {
+type PodsSelector struct {
+	Filter    PodFilter
+	Namespace string
+	Options   metav1.ListOptions
+}
+
+func GetPodsSelector(ctx context.Context, kube client.Kube, kind, name string) (PodsSelector, error) {
 	switch kind {
 	case "ns", "namespace", "namespaces":
 		if len(name) == 0 {
-			return kube.Namespace, metav1.ListOptions{}, nil, nil
+			return PodsSelector{Namespace: kube.Namespace}, nil
 		}
 
-		return name, metav1.ListOptions{}, nil, nil
+		return PodsSelector{Namespace: name}, nil
 
 	case "po", "pod", "pods",
 		"no", "node", "nodes":
 		fieldSelector, err := podFieldSelectorGetter(kind, name)
 		if err != nil {
-			return "", metav1.ListOptions{}, nil, err
+			return PodsSelector{}, err
 		}
 
-		return kube.Namespace, metav1.ListOptions{FieldSelector: fieldSelector}, nil, nil
+		return PodsSelector{Namespace: kube.Namespace, Options: metav1.ListOptions{FieldSelector: fieldSelector}}, nil
 
 	case "svc", "service", "services":
 		service, err := kube.CoreV1().Services(kube.Namespace).Get(ctx, name, metav1.GetOptions{})
 		if err != nil {
-			return "", metav1.ListOptions{}, nil, fmt.Errorf("get service: %w", err)
+			return PodsSelector{}, fmt.Errorf("get service: %w", err)
 		}
 
-		return kube.Namespace, metav1.ListOptions{LabelSelector: labelSelectorFromMaps(service.Spec.Selector)}, nil, nil
+		return PodsSelector{Namespace: kube.Namespace, Options: metav1.ListOptions{LabelSelector: labelSelectorFromMaps(service.Spec.Selector)}}, nil
 
 	case "cj", "cronjob", "cronjobs":
 		cronjob, err := kube.BatchV1().CronJobs(kube.Namespace).Get(ctx, name, metav1.GetOptions{})
 		if err != nil {
-			return "", metav1.ListOptions{}, nil, fmt.Errorf("get cronjob: %w", err)
+			return PodsSelector{}, fmt.Errorf("get cronjob: %w", err)
 		}
 
-		return kube.Namespace, metav1.ListOptions{LabelSelector: "job-name"}, cronJobPodFilter(cronjob), nil
+		return PodsSelector{Namespace: kube.Namespace, Options: metav1.ListOptions{LabelSelector: "job-name"}, Filter: cronJobPodFilter(cronjob)}, nil
 
 	default:
 		labelSelector, err := podLabelSelectorGetter(ctx, kube, kind, name)
 		if err != nil {
-			return "", metav1.ListOptions{}, nil, err
+			return PodsSelector{}, err
 		}
 
 		selector, err := selectorFromLabelSelector(labelSelector)
 		if err != nil {
-			return "", metav1.ListOptions{}, nil, err
+			return PodsSelector{}, err
 		}
 
-		return kube.Namespace, metav1.ListOptions{LabelSelector: selector}, nil, nil
+		return PodsSelector{Namespace: kube.Namespace, Options: metav1.ListOptions{LabelSelector: selector}}, nil
 	}
 }
 
