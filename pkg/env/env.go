@@ -18,6 +18,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+const maxConcurrentFetch = 8
+
 var (
 	envLabels      = regexp.MustCompile(`(?m)metadata\.labels\[["']?(.*?)["']?\]`)
 	envAnnotations = regexp.MustCompile(`(?m)metadata\.annotations\[["']?(.*?)["']?\]`)
@@ -64,12 +66,12 @@ func (eg EnvGetter) WithContainerRegexp(containerRegexp *regexp.Regexp) EnvGette
 func (eg EnvGetter) Get(ctx context.Context, kube client.Kube) error {
 	podSpec, err := resource.GetPodSpec(ctx, kube, eg.kind, eg.name)
 	if err != nil {
-		return err
+		return fmt.Errorf("get pod spec: %w", err)
 	}
 
 	pods, err := resource.ListPods(ctx, kube, eg.kind, eg.name)
 	if err != nil {
-		return err
+		return fmt.Errorf("list pods: %w", err)
 	}
 
 	mostLivePod := getMostLivePod(pods)
@@ -79,25 +81,26 @@ func (eg EnvGetter) Get(ctx context.Context, kube client.Kube) error {
 	if len(mostLivePod.Spec.NodeName) != 0 {
 		podNode, err := kube.CoreV1().Nodes().Get(ctx, mostLivePod.Spec.NodeName, metav1.GetOptions{})
 		if err != nil {
-			return err
+			return fmt.Errorf("get node: %w", err)
 		}
 
 		node = *podNode
 	}
 
 	containers := resource.SelectedContainers(podSpec, eg.containerRegexp)
+	configMaps, secrets := getEnvDependencies(ctx, kube, containers)
 
 	for _, container := range containers {
-		values := getEnv(ctx, kube, container, mostLivePod, node)
+		values := getEnv(container, mostLivePod, node, configMaps, secrets)
 
 		if len(values) == 0 {
 			continue
 		}
 
-		containerOutput := &strings.Builder{}
+		var containerOutput strings.Builder
 
 		for _, value := range values {
-			fmt.Fprintf(containerOutput, "%s", value)
+			containerOutput.WriteString(value.String())
 		}
 
 		outputter := kube.Outputter
@@ -122,6 +125,7 @@ var phaseRanks = map[v1.PodPhase]int{
 
 func getMostLivePod(pods []v1.Pod) v1.Pod {
 	var best v1.Pod
+
 	bestRank := len(phaseRanks)
 
 	for _, pod := range pods {
@@ -136,14 +140,14 @@ func getMostLivePod(pods []v1.Pod) v1.Pod {
 	return best
 }
 
-func getEnv(ctx context.Context, kube client.Kube, container v1.Container, pod v1.Pod, node v1.Node) []envValue {
-	var output []envValue
-
-	configMaps, secrets := getEnvDependencies(ctx, kube, container)
+func getEnv(container v1.Container, pod v1.Pod, node v1.Node, configMaps, secrets map[string]map[string]string) []envValue {
+	var envValues []envValue
 
 	for _, envFrom := range container.EnvFrom {
-		var key string
-		var content map[string]string
+		var (
+			key     string
+			content map[string]string
+		)
 
 		if envFrom.ConfigMapRef != nil {
 			key, content = getEnvFromSource(configMaps, "configmap", envFrom.Prefix, envFrom.ConfigMapRef.Name, envFrom.ConfigMapRef.Optional)
@@ -151,7 +155,7 @@ func getEnv(ctx context.Context, kube client.Kube, container v1.Container, pod v
 			key, content = getEnvFromSource(secrets, "secret", envFrom.Prefix, envFrom.SecretRef.Name, envFrom.SecretRef.Optional)
 		}
 
-		output = append(output, envValue{
+		envValues = append(envValues, envValue{
 			source: key,
 			data:   content,
 		})
@@ -164,29 +168,37 @@ func getEnv(ctx context.Context, kube client.Kube, container v1.Container, pod v
 			inline[env.Name] = getInlineEnv(pod, container, node, env, configMaps, secrets)
 		}
 
-		output = append(output, envValue{
+		envValues = append(envValues, envValue{
 			source: "inline",
 			data:   inline,
 		})
 	}
 
-	return output
+	return envValues
 }
 
-func getEnvDependencies(ctx context.Context, kube client.Kube, container v1.Container) (map[string]map[string]string, map[string]map[string]string) {
-	wantedConfigMaps, wantedSecrets := gatherEnvDependencies(container)
+func getEnvDependencies(ctx context.Context, kube client.Kube, containers []v1.Container) (map[string]map[string]string, map[string]map[string]string) {
+	wantedConfigMaps, wantedSecrets := gatherEnvDependencies(containers)
 
 	configMaps := make(map[string]map[string]string, len(wantedConfigMaps))
 	secrets := make(map[string]map[string]string, len(wantedSecrets))
 
-	var wg sync.WaitGroup
-	var mutex sync.Mutex
+	var (
+		fetching sync.WaitGroup
+		mutex    sync.Mutex
+	)
+
+	limiter := make(chan struct{}, maxConcurrentFetch)
 
 	for _, name := range wantedConfigMaps {
-		wg.Go(func() {
+		limiter <- struct{}{}
+
+		fetching.Go(func() {
+			defer func() { <-limiter }()
+
 			configMap, err := kube.CoreV1().ConfigMaps(kube.Namespace).Get(ctx, name, metav1.GetOptions{})
 			if err != nil {
-				kube.Err("getting configmap `%s`: %s", name, err)
+				kube.Err("get configmap `%s`: %s", name, err)
 
 				return
 			}
@@ -199,15 +211,20 @@ func getEnvDependencies(ctx context.Context, kube client.Kube, container v1.Cont
 	}
 
 	for _, name := range wantedSecrets {
-		wg.Go(func() {
+		limiter <- struct{}{}
+
+		fetching.Go(func() {
+			defer func() { <-limiter }()
+
 			secret, err := kube.CoreV1().Secrets(kube.Namespace).Get(ctx, name, metav1.GetOptions{})
 			if err != nil {
-				kube.Err("getting secret `%s`: %s", name, err)
+				kube.Err("get secret `%s`: %s", name, err)
 
 				return
 			}
 
 			data := make(map[string]string, len(secret.Data))
+
 			for key, value := range secret.Data {
 				data[key] = string(value)
 			}
@@ -219,32 +236,34 @@ func getEnvDependencies(ctx context.Context, kube client.Kube, container v1.Cont
 		})
 	}
 
-	wg.Wait()
+	fetching.Wait()
 
 	return configMaps, secrets
 }
 
-func gatherEnvDependencies(container v1.Container) ([]string, []string) {
+func gatherEnvDependencies(containers []v1.Container) ([]string, []string) {
 	configMaps := make(map[string]struct{})
 	secrets := make(map[string]struct{})
 
-	for _, env := range container.Env {
-		if env.ValueFrom == nil {
-			continue
+	for _, container := range containers {
+		for _, env := range container.Env {
+			if env.ValueFrom == nil {
+				continue
+			}
+
+			if env.ValueFrom.ConfigMapKeyRef != nil {
+				configMaps[env.ValueFrom.ConfigMapKeyRef.Name] = struct{}{}
+			} else if env.ValueFrom.SecretKeyRef != nil {
+				secrets[env.ValueFrom.SecretKeyRef.Name] = struct{}{}
+			}
 		}
 
-		if env.ValueFrom.ConfigMapKeyRef != nil {
-			configMaps[env.ValueFrom.ConfigMapKeyRef.Name] = struct{}{}
-		} else if env.ValueFrom.SecretKeyRef != nil {
-			secrets[env.ValueFrom.SecretKeyRef.Name] = struct{}{}
-		}
-	}
-
-	for _, envFrom := range container.EnvFrom {
-		if envFrom.ConfigMapRef != nil {
-			configMaps[envFrom.ConfigMapRef.Name] = struct{}{}
-		} else if envFrom.SecretRef != nil {
-			secrets[envFrom.SecretRef.Name] = struct{}{}
+		for _, envFrom := range container.EnvFrom {
+			if envFrom.ConfigMapRef != nil {
+				configMaps[envFrom.ConfigMapRef.Name] = struct{}{}
+			} else if envFrom.SecretRef != nil {
+				secrets[envFrom.SecretRef.Name] = struct{}{}
+			}
 		}
 	}
 
@@ -379,36 +398,42 @@ func getEnvResourceRef(container v1.Container, node v1.Node, resource v1.Resourc
 		if container.Resources.Limits == nil || node.Status.Capacity == nil {
 			return ""
 		}
+
 		return getResourceLimit(*container.Resources.Limits.Cpu(), *node.Status.Capacity.Cpu(), resource.Divisor)
 
 	case "limits.memory":
 		if container.Resources.Limits == nil || node.Status.Capacity == nil {
 			return ""
 		}
+
 		return getResourceLimit(*container.Resources.Limits.Memory(), *node.Status.Capacity.Memory(), resource.Divisor)
 
 	case "limits.ephemeral-storage":
 		if container.Resources.Limits == nil || node.Status.Capacity == nil {
 			return ""
 		}
+
 		return getResourceLimit(*container.Resources.Limits.StorageEphemeral(), *node.Status.Capacity.StorageEphemeral(), resource.Divisor)
 
 	case "requests.cpu":
 		if container.Resources.Requests == nil {
 			return ""
 		}
+
 		return getResourceRequest(*container.Resources.Requests.Cpu(), resource.Divisor)
 
 	case "requests.memory":
 		if container.Resources.Requests == nil {
 			return ""
 		}
+
 		return getResourceRequest(*container.Resources.Requests.Memory(), resource.Divisor)
 
 	case "requests.ephemeral-storage":
 		if container.Resources.Requests == nil {
 			return ""
 		}
+
 		return getResourceRequest(*container.Resources.Requests.StorageEphemeral(), resource.Divisor)
 
 	default:

@@ -9,6 +9,7 @@ import (
 	"github.com/ViBiOh/kmux/pkg/output"
 	"github.com/ViBiOh/kmux/pkg/tcpool"
 	"github.com/spf13/cobra"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 var limiter uint
@@ -40,13 +41,13 @@ var portForwardCmd = &cobra.Command{
 		if !dryRun {
 			pool = tcpool.New()
 
-			if err := pool.Listen(localPort); err != nil {
+			if err := pool.Listen(ctx, localPort); err != nil {
 				return fmt.Errorf("listen locally: %w", err)
 			}
 
 			go pool.Serve(ctx)
 
-			output.Std("", "Listening tcp on %d", localPort)
+			output.Std("", "Listening tcp on %s", pool.Addr())
 		}
 
 		forwarder := forward.NewForwarder(kind, name, remotePort, pool, limiter).
@@ -75,11 +76,29 @@ func parsePorts(rawPort string) (uint64, string, error) {
 		return 0, "", fmt.Errorf("invalid local port `%s`", local)
 	}
 
-	if len(remote) == 0 {
-		return 0, "", fmt.Errorf("invalid remote port `%s`", rawPort)
+	remotePort, err := normalizeRemotePort(remote)
+	if err != nil {
+		return 0, "", err
 	}
 
-	return localPort, remote, nil
+	return localPort, remotePort, nil
+}
+
+func normalizeRemotePort(remote string) (string, error) {
+	numericPort, err := strconv.Atoi(remote)
+	if err != nil {
+		return remote, remotePortError(remote, validation.IsValidPortName(remote))
+	}
+
+	return strconv.Itoa(numericPort), remotePortError(remote, validation.IsValidPortNum(numericPort))
+}
+
+func remotePortError(remote string, issues []string) error {
+	if len(issues) == 0 {
+		return nil
+	}
+
+	return fmt.Errorf("invalid remote port `%s`: %s", remote, strings.Join(issues, ", "))
 }
 
 func initPortForward() {

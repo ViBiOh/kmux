@@ -124,16 +124,19 @@ func initLog() {
 	flags.BoolVarP(&invertGrep, "invert-match", "v", false, "Invert regexp filter matching")
 
 	flags.String("grepColor", "", "Get logs only above given color (red > yellow > green)")
+
 	if err := viper.BindPFlag("grepColor", flags.Lookup("grepColor")); err != nil {
 		output.Fatal("bind `grepColor` flag: %s", err)
 	}
 
 	flags.StringSlice("levelKeys", []string{"level", "severity"}, "Keys for level in JSON")
+
 	if err := viper.BindPFlag("levelKeys", flags.Lookup("levelKeys")); err != nil {
 		output.Fatal("bind `levelKeys` flag: %s", err)
 	}
 
 	flags.StringSlice("statusCodeKeys", []string{"status", "statusCode", "response_code", "http_status", "OriginStatus"}, "Keys for HTTP Status code in JSON")
+
 	if err := viper.BindPFlag("statusCodeKeys", flags.Lookup("statusCodeKeys")); err != nil {
 		output.Fatal("bind `statusCodeKeys` flag: %s", err)
 	}

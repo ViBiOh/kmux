@@ -136,10 +136,10 @@ func TestConcurrentAccess(t *testing.T) {
 
 	instance := New()
 
-	var wg sync.WaitGroup
+	var concurrent sync.WaitGroup
 
 	for index := range 16 {
-		wg.Go(func() {
+		concurrent.Go(func() {
 			backend := fmt.Sprintf("127.0.0.1:%d", 4000+index)
 
 			instance.Add(backend)
@@ -148,7 +148,7 @@ func TestConcurrentAccess(t *testing.T) {
 		})
 	}
 
-	wg.Wait()
+	concurrent.Wait()
 
 	assert.Empty(t, instance.backends)
 }
@@ -156,7 +156,7 @@ func TestConcurrentAccess(t *testing.T) {
 func TestListenOnBusyPort(t *testing.T) {
 	t.Parallel()
 
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 
 	defer func() {
@@ -165,16 +165,32 @@ func TestListenOnBusyPort(t *testing.T) {
 
 	port := uint64(listener.Addr().(*net.TCPAddr).Port)
 
-	err = New().Listen(port)
+	err = New().Listen(t.Context(), port)
 
 	assert.ErrorContains(t, err, "listen", "a port already in use must be reported")
 }
 
-// TestServe checks a connection is proxied to a backend.
+func TestAddrOfRandomPort(t *testing.T) {
+	t.Parallel()
+
+	instance := New()
+	require.NoError(t, instance.Listen(t.Context(), 0))
+
+	defer func() {
+		assert.NoError(t, instance.listener.Close())
+	}()
+
+	address, ok := instance.Addr().(*net.TCPAddr)
+	require.True(t, ok)
+
+	assert.NotZero(t, address.Port)
+	assert.Equal(t, "127.0.0.1", address.IP.String())
+}
+
 func TestServe(t *testing.T) {
 	t.Parallel()
 
-	backend, err := net.Listen("tcp", "127.0.0.1:0")
+	backend, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 
 	defer func() {
@@ -194,20 +210,20 @@ func TestServe(t *testing.T) {
 		_, _ = io.Copy(conn, conn)
 	}()
 
-	local, err := net.Listen("tcp", "127.0.0.1:0")
+	local, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 
 	localPort := uint64(local.Addr().(*net.TCPAddr).Port)
 	require.NoError(t, local.Close())
 
 	instance := New().Add(backend.Addr().String())
-	require.NoError(t, instance.Listen(localPort))
+	require.NoError(t, instance.Listen(t.Context(), localPort))
 
 	ctx, cancel := context.WithCancel(context.Background())
 
 	go instance.Serve(ctx)
 
-	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", localPort), time.Second)
+	conn, err := (&net.Dialer{Timeout: time.Second}).DialContext(t.Context(), "tcp", fmt.Sprintf("127.0.0.1:%d", localPort))
 	require.NoError(t, err)
 
 	_, err = conn.Write([]byte("ping\n"))
@@ -236,7 +252,7 @@ func TestServe(t *testing.T) {
 func TestServeHalfClose(t *testing.T) {
 	t.Parallel()
 
-	backend, err := net.Listen("tcp", "127.0.0.1:0")
+	backend, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 
 	defer func() {
@@ -257,20 +273,20 @@ func TestServeHalfClose(t *testing.T) {
 		_, _ = conn.Write(append([]byte("got:"), request...))
 	}()
 
-	local, err := net.Listen("tcp", "127.0.0.1:0")
+	local, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 
 	localPort := uint64(local.Addr().(*net.TCPAddr).Port)
 	require.NoError(t, local.Close())
 
 	instance := New().Add(backend.Addr().String())
-	require.NoError(t, instance.Listen(localPort))
+	require.NoError(t, instance.Listen(t.Context(), localPort))
 
 	ctx, cancel := context.WithCancel(context.Background())
 
 	go instance.Serve(ctx)
 
-	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", localPort), time.Second)
+	conn, err := (&net.Dialer{Timeout: time.Second}).DialContext(t.Context(), "tcp", fmt.Sprintf("127.0.0.1:%d", localPort))
 	require.NoError(t, err)
 
 	defer func() {
@@ -299,7 +315,7 @@ func TestServeHalfClose(t *testing.T) {
 func TestServeCancelClosesConnections(t *testing.T) {
 	t.Parallel()
 
-	backend, err := net.Listen("tcp", "127.0.0.1:0")
+	backend, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 
 	defer func() {
@@ -327,20 +343,20 @@ func TestServeCancelClosesConnections(t *testing.T) {
 		<-release
 	}()
 
-	local, err := net.Listen("tcp", "127.0.0.1:0")
+	local, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 
 	localPort := uint64(local.Addr().(*net.TCPAddr).Port)
 	require.NoError(t, local.Close())
 
 	instance := New().Add(backend.Addr().String())
-	require.NoError(t, instance.Listen(localPort))
+	require.NoError(t, instance.Listen(t.Context(), localPort))
 
 	ctx, cancel := context.WithCancel(context.Background())
 
 	go instance.Serve(ctx)
 
-	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", localPort), time.Second)
+	conn, err := (&net.Dialer{Timeout: time.Second}).DialContext(t.Context(), "tcp", fmt.Sprintf("127.0.0.1:%d", localPort))
 	require.NoError(t, err)
 
 	defer func() {
@@ -366,27 +382,27 @@ func TestServeCancelClosesConnections(t *testing.T) {
 func TestServeWithoutBackend(t *testing.T) {
 	t.Parallel()
 
-	local, err := net.Listen("tcp", "127.0.0.1:0")
+	local, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 
 	localPort := uint64(local.Addr().(*net.TCPAddr).Port)
 	require.NoError(t, local.Close())
 
 	instance := New()
-	require.NoError(t, instance.Listen(localPort))
+	require.NoError(t, instance.Listen(t.Context(), localPort))
 
 	ctx, cancel := context.WithCancel(context.Background())
 
 	go instance.Serve(ctx)
 
-	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", localPort), time.Second)
+	conn, err := (&net.Dialer{Timeout: time.Second}).DialContext(t.Context(), "tcp", fmt.Sprintf("127.0.0.1:%d", localPort))
 	require.NoError(t, err)
 
 	require.NoError(t, conn.SetReadDeadline(time.Now().Add(2*time.Second)))
 
 	// the connection is closed right away, no backend can serve it
 	_, err = io.ReadAll(conn)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	cancel()
 	<-instance.Done()

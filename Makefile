@@ -7,6 +7,7 @@ endif
 
 APP_NAME = kmux
 PACKAGES ?= ./...
+GO_TOOL = go tool -modfile=tools/go.mod
 
 MAIN_SOURCE = main.go
 MAIN_RUNNER = go run $(MAIN_SOURCE)
@@ -54,17 +55,18 @@ dev: format style test build
 init:
 	@curl --disable --silent --show-error --location --max-time 30 "https://raw.githubusercontent.com/ViBiOh/scripts/main/bootstrap.sh" | bash -s -- "-c" "coverage.sh"
 	go mod tidy
+	go -C tools mod tidy
 
 ## format: Format code. e.g Prettier (js), format (golang)
 .PHONY: format
 format:
-	find . -name "*.go" -exec go tool "golang.org/x/tools/cmd/goimports" -w {} \+
-	find . -name "*.go" -exec go tool "mvdan.cc/gofumpt" -extra -w {} \+
+	find . -name "*.go" -exec $(GO_TOOL) "golang.org/x/tools/cmd/goimports" -w {} \+
+	find . -name "*.go" -exec $(GO_TOOL) "mvdan.cc/gofumpt" -extra -w {} \+
 
 ## style: Check lint, code styling rules. e.g. pylint, phpcs, eslint, style (java) etc ...
 .PHONY: style
 style:
-	go tool "golang.org/x/tools/go/analysis/passes/fieldalignment/cmd/fieldalignment" -fix -test=false $(PACKAGES)
+	$(GO_TOOL) "golang.org/x/tools/go/analysis/passes/fieldalignment/cmd/fieldalignment" -fix -test=false $(PACKAGES)
 	golangci-lint run --timeout 5m --fix
 
 ## test: Shortcut to launch all the test tasks (unit, functional and integration).
@@ -91,4 +93,4 @@ run:
 ## release: Create a release
 .PHONY: release
 release:
-	go tool "github.com/goreleaser/goreleaser/v2" build --clean --snapshot
+	$(GO_TOOL) "github.com/goreleaser/goreleaser/v2" build --clean --snapshot

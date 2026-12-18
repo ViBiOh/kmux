@@ -96,8 +96,8 @@ func (p *Pool) handle(ctx context.Context, upstream net.Conn) {
 	pipe(ctx, upstream, downstream)
 }
 
-func (p *Pool) Listen(localPort uint64) error {
-	listener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", localPort))
+func (p *Pool) Listen(ctx context.Context, localPort uint64) error {
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", fmt.Sprintf("127.0.0.1:%d", localPort))
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
@@ -105,6 +105,14 @@ func (p *Pool) Listen(localPort uint64) error {
 	p.listener = listener
 
 	return nil
+}
+
+func (p *Pool) Addr() net.Addr {
+	if p.listener == nil {
+		return nil
+	}
+
+	return p.listener.Addr()
 }
 
 func (p *Pool) Serve(ctx context.Context) {

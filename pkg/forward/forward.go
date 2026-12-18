@@ -53,8 +53,10 @@ func (f Forwarder) Forward(ctx context.Context, kube client.Kube) error {
 	remotePort := f.remotePort
 
 	if resource.IsService(f.kind) {
-		var hasSelector bool
-		var err error
+		var (
+			hasSelector bool
+			err         error
+		)
 
 		remotePort, hasSelector, err = getSelectorAndTargetPort(ctx, kube, f.name, remotePort)
 		if err != nil {
@@ -68,8 +70,9 @@ func (f Forwarder) Forward(ctx context.Context, kube client.Kube) error {
 
 	podWatcher, err := resource.WatchPods(ctx, kube, f.kind, f.name, nil, f.dryRun)
 	if err != nil {
-		return err
+		return fmt.Errorf("watch pods: %w", err)
 	}
+
 	defer podWatcher.Stop()
 
 	var podLimiter chan struct{}
@@ -148,10 +151,6 @@ func getForwardPort(pod *v1.Pod, remotePort string) int32 {
 	for _, container := range pod.Spec.Containers {
 		for _, port := range container.Ports {
 			if port.Name == remotePort {
-				return port.ContainerPort
-			}
-
-			if strconv.Itoa(int(port.ContainerPort)) == remotePort {
 				return port.ContainerPort
 			}
 		}
@@ -251,6 +250,7 @@ func listenPortForward(kube client.Kube, pod v1.Pod, stopChan chan struct{}, pod
 	readyChan := make(chan struct{})
 
 	dialer := spdy.NewDialer(upgrader, &http.Client{Transport: transport}, http.MethodPost, request.URL())
+
 	forwarder, err := portforward.NewOnAddresses(dialer, []string{"127.0.0.1"}, []string{fmt.Sprintf("0:%d", podPort)}, stopChan, readyChan, nil, kube.Outputter)
 	if err != nil {
 		return fmt.Errorf("create forwarder: %w", err)

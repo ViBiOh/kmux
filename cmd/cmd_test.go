@@ -15,13 +15,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 )
 
 const testNamespace = "default"
 
-func deployment(name, namespace string) runtime.Object {
+func deployment(name, namespace string) *appsv1.Deployment {
 	return &appsv1.Deployment{Name: name, Namespace: namespace}
 }
 
@@ -56,6 +55,34 @@ func TestParsePorts(t *testing.T) {
 		},
 		"empty remote port": {
 			"8080:",
+			0, "", "invalid remote port",
+		},
+		"random local port": {
+			"0:80",
+			0, "80", "",
+		},
+		"out of range remote port": {
+			"8080:70000",
+			0, "", "invalid remote port",
+		},
+		"zero remote port": {
+			"8080:0",
+			0, "", "invalid remote port",
+		},
+		"negative remote port": {
+			"8080:-1",
+			0, "", "invalid remote port",
+		},
+		"leading zero remote port is normalized": {
+			"8080:080",
+			8080, "80", "",
+		},
+		"signed remote port is normalized": {
+			"8080:+80",
+			8080, "80", "",
+		},
+		"invalid remote port name": {
+			"8080:Http_Port",
 			0, "", "invalid remote port",
 		},
 		"out of range port": {
@@ -172,7 +199,7 @@ func TestCompileContainerFilter(t *testing.T) {
 			err := compileContainerFilter()
 
 			if len(testCase.wantErr) != 0 {
-				assert.ErrorContains(t, err, testCase.wantErr)
+				require.ErrorContains(t, err, testCase.wantErr)
 			} else {
 				require.NoError(t, err)
 			}

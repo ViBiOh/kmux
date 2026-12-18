@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/ViBiOh/kmux/pkg/client"
@@ -32,18 +33,21 @@ var rootCmd = &cobra.Command{
 	Short: "Multiplexing kubectl common tasks across clusters",
 
 	SilenceErrors: true,
-	PersistentPreRunE: func(cmd *cobra.Command, args []string) (err error) {
+	PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
 		cmd.SilenceUsage = true
 
 		if cmd.Name() == "version" {
-			return err
+			return nil
 		}
 
 		if parent := cmd.Parent(); parent != nil && parent.Name() == "completion" {
-			return err
+			return nil
 		}
 
+		var err error
+
 		clients, err = getKubernetesClient(viper.GetStringSlice("context"))
+
 		return err
 	},
 	PersistentPostRun: func(_ *cobra.Command, _ []string) {
@@ -73,8 +77,8 @@ func getKubernetesClient(contexts []string) (client.Array, error) {
 		contexts = append(contexts, "")
 	}
 
-	for _, ctx := range contexts {
-		kubeClient, err := getKubeClient(configRules, ctx)
+	for _, contextName := range contexts {
+		kubeClient, err := getKubeClient(configRules, contextName)
 		if err != nil {
 			return clientsArray, fmt.Errorf("get kube client: %w", err)
 		}
@@ -94,7 +98,7 @@ func defaultKubeConfig() string {
 	return filepath.Join(home, ".kube", "config")
 }
 
-func kubeConfigRules() clientcmd.ClientConfigLoader {
+func kubeConfigRules() *clientcmd.ClientConfigLoadingRules {
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()
 
 	configured := filepath.SplitList(viper.GetString("kubeconfig"))
@@ -107,9 +111,9 @@ func kubeConfigRules() clientcmd.ClientConfigLoader {
 	return rules
 }
 
-func getKubeClient(configRules clientcmd.ClientConfigLoader, context string) (client.Kube, error) {
+func getKubeClient(configRules clientcmd.ClientConfigLoader, contextName string) (client.Kube, error) {
 	configOverrides := &clientcmd.ConfigOverrides{
-		CurrentContext: context,
+		CurrentContext: contextName,
 		Context: api.Context{
 			Namespace: viper.GetString("namespace"),
 		},
@@ -136,7 +140,7 @@ func getKubeClient(configRules clientcmd.ClientConfigLoader, context string) (cl
 		namespace = ""
 	}
 
-	return client.New(context, namespace, k8sConfig, clientset), nil
+	return client.New(contextName, namespace, k8sConfig, clientset), nil
 }
 
 func init() {
@@ -146,11 +150,13 @@ func init() {
 	flags := rootCmd.PersistentFlags()
 
 	flags.String("kubeconfig", "", fmt.Sprintf("Kubernetes configuration file, %s separated (default %q, or $KUBECONFIG)", string(filepath.ListSeparator), defaultKubeConfig()))
+
 	if err := viper.BindPFlag("kubeconfig", flags.Lookup("kubeconfig")); err != nil {
 		output.Fatal("bind `kubeconfig` flag: %s", err)
 	}
 
 	flags.StringSlice("context", nil, "Kubernetes context, multiple for multiplexing commands")
+
 	if err := viper.BindPFlag("context", flags.Lookup("context")); err != nil {
 		output.Fatal("bind `context` flag: %s", err)
 	}
@@ -162,6 +168,7 @@ func init() {
 	flags.BoolVarP(&allNamespace, "all-namespaces", "A", false, "Find resources in all namespaces")
 
 	flags.StringP("namespace", "n", "", "Override kubernetes namespace in context")
+
 	if err := viper.BindPFlag("namespace", flags.Lookup("namespace")); err != nil {
 		output.Fatal("bind `namespace` flag: %s", err)
 	}
@@ -203,10 +210,12 @@ func completeContext(_ *cobra.Command, _ []string, _ string) ([]string, cobra.Sh
 	contexts := viper.GetStringSlice("context")
 
 	var completeContexts []string
+
 	for name := range config.Contexts {
-		if contains(contexts, name) {
+		if slices.ContainsFunc(contexts, func(item string) bool { return strings.EqualFold(item, name) }) {
 			continue
 		}
+
 		completeContexts = append(completeContexts, name)
 	}
 
@@ -227,17 +236,9 @@ func completeNamespace(cmd *cobra.Command, _ []string, _ string) ([]string, cobr
 	return listCommonObjects(cmd.Context(), "", lister), cobra.ShellCompDirectiveDefault
 }
 
-func contains(arr []string, value string) bool {
-	for _, item := range arr {
-		if strings.EqualFold(item, value) {
-			return true
-		}
-	}
-
-	return false
-}
-
 func Execute() {
+	routeKlog()
+
 	err := rootCmd.Execute()
 
 	var reported client.ReportedError

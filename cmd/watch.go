@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -140,9 +141,9 @@ func initWatchTable() *table.Table {
 	return watchTable
 }
 
-// displayInitialPods for printing first list in chronological order
 func displayInitialPods(ctx context.Context, watchTable *table.Table) map[string]bool {
 	var listPods []watchPod
+
 	initialPods := make(chan watchPod, 4)
 	done := make(chan struct{})
 
@@ -181,6 +182,7 @@ func displayInitialPods(ctx context.Context, watchTable *table.Table) map[string
 	<-done
 
 	slices.SortStableFunc(listPods, comparePodsByAge)
+
 	initialsPodsHash := make(map[string]bool)
 
 	for _, pod := range listPods {
@@ -226,7 +228,7 @@ func outputWatch(watchTable *table.Table, contextName string, pod v1.Pod) {
 
 	var restartText string
 	if restart > 0 {
-		restartText = fmt.Sprintf("%d", restart)
+		restartText = strconv.FormatUint(uint64(restart), 10)
 
 		if !lastRestartDate.IsZero() {
 			restartText += fmt.Sprintf(" (%s ago)", duration.HumanDuration(time.Since(lastRestartDate)))
@@ -250,10 +252,10 @@ func outputWatch(watchTable *table.Table, contextName string, pod v1.Pod) {
 	)
 
 	if outputFormat == "wide" {
-		ip, node, nominatedNode, readinessGates := getPodWide(pod)
+		podIP, node, nominatedNode, readinessGates := getPodWide(pod)
 		content = append(
 			content,
-			table.NewCell(ip),
+			table.NewCell(podIP),
 			table.NewCell(node),
 			table.NewCell(nominatedNode),
 			table.NewCell(readinessGates),
@@ -310,55 +312,57 @@ func IsRestartableInitContainer(initContainer *v1.Container) bool {
 	if initContainer == nil || initContainer.RestartPolicy == nil {
 		return false
 	}
+
 	return *initContainer.RestartPolicy == v1.ContainerRestartPolicyAlways
 }
 
 func getPodStatus(pod v1.Pod) (string, uint, int, uint, time.Time) {
-	var ready uint
-	var restart uint
+	var ready, restart, restartableInitRestart uint
 
 	total := len(pod.Spec.Containers)
 	lastRestartDate := metav1.NewTime(time.Time{})
+	lastRestartableInitRestartDate := metav1.NewTime(time.Time{})
 
 	reason := string(pod.Status.Phase)
 	if pod.Status.Reason != "" {
 		reason = pod.Status.Reason
 	}
 
-	initializing := false
+	var initializing bool
 
 	initContainers := make(map[string]*v1.Container)
+
 	for i := range pod.Spec.InitContainers {
 		initContainers[pod.Spec.InitContainers[i].Name] = &pod.Spec.InitContainers[i]
+
 		if IsRestartableInitContainer(&pod.Spec.InitContainers[i]) {
 			total++
 		}
 	}
 
-	for i := range pod.Status.InitContainerStatuses {
-		container := pod.Status.InitContainerStatuses[i]
+	for i, container := range pod.Status.InitContainerStatuses {
 		restart += uint(container.RestartCount)
+		lastRestartDate = latestTermination(lastRestartDate, container)
 
-		if container.LastTerminationState.Terminated != nil {
-			terminatedDate := container.LastTerminationState.Terminated.FinishedAt
-			if lastRestartDate.Before(&terminatedDate) {
-				lastRestartDate = terminatedDate
-			}
+		isSidecar := IsRestartableInitContainer(initContainers[container.Name])
+
+		if isSidecar {
+			restartableInitRestart += uint(container.RestartCount)
+			lastRestartableInitRestartDate = latestTermination(lastRestartableInitRestartDate, container)
 		}
 
 		switch {
 		case container.State.Terminated != nil && container.State.Terminated.ExitCode == 0:
 			continue
 
-		case IsRestartableInitContainer(initContainers[container.Name]) &&
-			container.Started != nil && *container.Started:
+		case isSidecar && container.Started != nil && *container.Started:
 			if container.Ready {
 				ready++
 			}
+
 			continue
 
 		case container.State.Terminated != nil:
-			// initialization is failed
 			if len(container.State.Terminated.Reason) == 0 {
 				if container.State.Terminated.Signal != 0 {
 					reason = fmt.Sprintf("Init:Signal:%d", container.State.Terminated.Signal)
@@ -368,6 +372,7 @@ func getPodStatus(pod v1.Pod) (string, uint, int, uint, time.Time) {
 			} else {
 				reason = "Init:" + container.State.Terminated.Reason
 			}
+
 			initializing = true
 
 		case container.State.Waiting != nil && len(container.State.Waiting.Reason) > 0 && container.State.Waiting.Reason != "PodInitializing":
@@ -378,27 +383,27 @@ func getPodStatus(pod v1.Pod) (string, uint, int, uint, time.Time) {
 			reason = fmt.Sprintf("Init:%d/%d", i, len(pod.Spec.InitContainers))
 			initializing = true
 		}
+
 		break
 	}
 
-	if !initializing {
-		restart = 0
-		hasRunning := false
-		var exitCode int32
+	if !initializing || hasPodCondition(pod.Status.Conditions, v1.PodInitialized) {
+		restart = restartableInitRestart
+		lastRestartDate = lastRestartableInitRestartDate
+
+		var (
+			hasRunning bool
+			exitCode   int32
+		)
 
 		for _, container := range slices.Backward(pod.Status.ContainerStatuses) {
-
 			restart += uint(container.RestartCount)
+			lastRestartDate = latestTermination(lastRestartDate, container)
 
-			if container.LastTerminationState.Terminated != nil {
-				terminatedDate := container.LastTerminationState.Terminated.FinishedAt
-				if lastRestartDate.Before(&terminatedDate) {
-					lastRestartDate = terminatedDate
-				}
-			}
-
-			var containerReason string
-			var containerExitCode int32
+			var (
+				containerReason   string
+				containerExitCode int32
+			)
 
 			if container.State.Waiting != nil && container.State.Waiting.Reason != "" {
 				containerReason = container.State.Waiting.Reason
@@ -422,9 +427,8 @@ func getPodStatus(pod v1.Pod) (string, uint, int, uint, time.Time) {
 			}
 		}
 
-		// change pod status back to "Running" if there is at least one container still reporting as "Running" status
 		if reason == "Completed" && hasRunning {
-			if hasPodReadyCondition(pod.Status.Conditions) {
+			if hasPodCondition(pod.Status.Conditions, v1.PodReady) {
 				reason = "Running"
 			} else {
 				reason = "NotReady"
@@ -443,10 +447,24 @@ func getPodStatus(pod v1.Pod) (string, uint, int, uint, time.Time) {
 	return reason, ready, total, restart, lastRestartDate.Time
 }
 
+func latestTermination(current metav1.Time, status v1.ContainerStatus) metav1.Time {
+	if status.LastTerminationState.Terminated == nil {
+		return current
+	}
+
+	finishedAt := status.LastTerminationState.Terminated.FinishedAt
+	if current.Before(&finishedAt) {
+		return finishedAt
+	}
+
+	return current
+}
+
 func getPodWide(pod v1.Pod) (string, string, string, string) {
 	nodeName := pod.Spec.NodeName
 	nominatedNodeName := pod.Status.NominatedNodeName
-	podIP := ""
+
+	var podIP string
 
 	if len(pod.Status.PodIPs) > 0 {
 		podIP = pod.Status.PodIPs[0].IP
@@ -455,9 +473,11 @@ func getPodWide(pod v1.Pod) (string, string, string, string) {
 	if podIP == "" {
 		podIP = noneValue
 	}
+
 	if nodeName == "" {
 		nodeName = noneValue
 	}
+
 	if nominatedNodeName == "" {
 		nominatedNodeName = noneValue
 	}
@@ -481,6 +501,7 @@ func getTrueReadyConditions(gates []v1.PodReadinessGate, conditions []v1.PodCond
 				if condition.Status == v1.ConditionTrue {
 					ready++
 				}
+
 				break
 			}
 		}
@@ -489,11 +510,12 @@ func getTrueReadyConditions(gates []v1.PodReadinessGate, conditions []v1.PodCond
 	return ready
 }
 
-func hasPodReadyCondition(conditions []v1.PodCondition) bool {
+func hasPodCondition(conditions []v1.PodCondition, conditionType v1.PodConditionType) bool {
 	for _, condition := range conditions {
-		if condition.Type == v1.PodReady && condition.Status == v1.ConditionTrue {
+		if condition.Type == conditionType && condition.Status == v1.ConditionTrue {
 			return true
 		}
 	}
+
 	return false
 }

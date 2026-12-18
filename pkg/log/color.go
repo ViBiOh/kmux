@@ -131,22 +131,20 @@ func moveDecoderToKey(decoder *jsontext.Decoder, keys ...string) error {
 		}
 
 		switch token.Kind() {
-		case jsontext.KindBeginObject:
-			fallthrough
-		case jsontext.KindBeginArray:
+		case jsontext.KindBeginObject, jsontext.KindBeginArray:
 			depth++
 
 			expectKey = depth == 1
+
 			continue
 
-		case jsontext.KindEndObject:
-			fallthrough
-		case jsontext.KindEndArray:
+		case jsontext.KindEndObject, jsontext.KindEndArray:
 			if depth > 0 {
 				depth--
 			}
 
 			expectKey = depth == 1
+
 			continue
 		}
 

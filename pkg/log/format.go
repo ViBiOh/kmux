@@ -28,8 +28,10 @@ func FormatGrep(text string, logFilters []*regexp.Regexp, outputter *color.Color
 		highlight = output.Yellow
 	}
 
-	var greppedText strings.Builder
-	var currentIndex int
+	var (
+		greppedText  strings.Builder
+		currentIndex int
+	)
 
 	for _, match := range matches {
 		if match[0] != currentIndex {

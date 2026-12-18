@@ -75,7 +75,7 @@ func TestGetMostLivePod(t *testing.T) {
 func TestGatherEnvDependencies(t *testing.T) {
 	t.Parallel()
 
-	container := v1.Container{
+	containers := []v1.Container{{
 		Env: []v1.EnvVar{
 			{Name: "PLAIN", Value: "value"},
 			{Name: "FROM_CM", ValueFrom: &v1.EnvVarSource{ConfigMapKeyRef: &v1.ConfigMapKeySelector{Name: "config", Key: "key"}}},
@@ -86,11 +86,16 @@ func TestGatherEnvDependencies(t *testing.T) {
 			{ConfigMapRef: &v1.ConfigMapEnvSource{Name: "bulk-config"}},
 			{SecretRef: &v1.SecretEnvSource{Name: "secret"}},
 		},
-	}
+	}, {
+		Env: []v1.EnvVar{
+			{Name: "SHARED", ValueFrom: &v1.EnvVarSource{SecretKeyRef: &v1.SecretKeySelector{Name: "secret", Key: "key"}}},
+			{Name: "OWN", ValueFrom: &v1.EnvVarSource{ConfigMapKeyRef: &v1.ConfigMapKeySelector{Name: "sidecar-config", Key: "key"}}},
+		},
+	}}
 
-	configMaps, secrets := gatherEnvDependencies(container)
+	configMaps, secrets := gatherEnvDependencies(containers)
 
-	assert.Equal(t, []string{"bulk-config", "config"}, configMaps, "names are deduplicated and sorted")
+	assert.Equal(t, []string{"bulk-config", "config", "sidecar-config"}, configMaps, "names are deduplicated across containers and sorted")
 	assert.Equal(t, []string{"secret"}, secrets)
 }
 
@@ -116,7 +121,7 @@ func TestGetEnvDependencies(t *testing.T) {
 		},
 	}
 
-	configMaps, secrets := getEnvDependencies(context.Background(), newKube(objects...), container)
+	configMaps, secrets := getEnvDependencies(context.Background(), newKube(objects...), []v1.Container{container})
 
 	assert.Equal(t, map[string]map[string]string{"config": {"key": "value"}}, configMaps)
 	assert.Equal(t, map[string]map[string]string{"secret": {"password": "s3cret"}}, secrets)

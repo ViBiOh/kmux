@@ -25,3 +25,13 @@ updates:
       kubernetes:
         patterns:
           - "k8s.io/*"
+
+  - package-ecosystem: gomod
+    directory: /tools
+    schedule:
+      interval: daily
+    commit-message:
+      prefix: chore
+      include: scope
+    assignees:
+      - ViBiOh

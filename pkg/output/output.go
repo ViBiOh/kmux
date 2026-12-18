@@ -4,8 +4,14 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/fatih/color"
+)
+
+const (
+	sgrReset      = "\x1b[0m"
+	sgrShortReset = "\x1b[m"
 )
 
 var (
@@ -38,19 +44,78 @@ func Info(prefix, format string, args ...any) {
 // coming from the cluster, so it cannot drive the terminal with escape sequences.
 // Line separators and bidirectional overrides are dropped too, they spoof the output.
 func Sanitize(content string) string {
-	return strings.Map(func(char rune) rune {
-		switch {
-		case char == '\n', char == '\t':
-			return char
-		case char < 0x20, char >= 0x7f && char <= 0x9f,
-			char == 0x2028, char == 0x2029,
-			char >= 0x202a && char <= 0x202e,
-			char >= 0x2066 && char <= 0x2069:
-			return -1
-		default:
-			return char
+	return strings.Map(sanitizeRune, content)
+}
+
+// sanitizeKeepingColors applies Sanitize but keeps SGR sequences, they only style the text and
+// carry the colors of the output, while every other escape sequence loses its ESC byte. A style
+// left open is reset, so it cannot bleed into the next lines.
+func sanitizeKeepingColors(content string) string {
+	var (
+		builder strings.Builder
+		styled  bool
+	)
+
+	builder.Grow(len(content))
+
+	for index := 0; index < len(content); {
+		if length := sgrLength(content[index:]); length != 0 {
+			sequence := content[index : index+length]
+
+			builder.WriteString(sequence)
+			styled = sequence != sgrReset && sequence != sgrShortReset
+			index += length
+
+			continue
 		}
-	}, content)
+
+		char, size := utf8.DecodeRuneInString(content[index:])
+		if kept := sanitizeRune(char); kept >= 0 {
+			builder.WriteRune(kept)
+		}
+
+		index += size
+	}
+
+	if styled {
+		builder.WriteString(sgrReset)
+	}
+
+	return builder.String()
+}
+
+func sgrLength(content string) int {
+	if !strings.HasPrefix(content, "\x1b[") {
+		return 0
+	}
+
+	for index := 2; index < len(content); index++ {
+		char := content[index]
+
+		if char == 'm' {
+			return index + 1
+		}
+
+		if (char < '0' || char > '9') && char != ';' && char != ':' {
+			return 0
+		}
+	}
+
+	return 0
+}
+
+func sanitizeRune(char rune) rune {
+	switch {
+	case char == '\n', char == '\t':
+		return char
+	case char < 0x20, char >= 0x7f && char <= 0x9f,
+		char == 0x2028, char == 0x2029,
+		char >= 0x202a && char <= 0x202e,
+		char >= 0x2066 && char <= 0x2069:
+		return -1
+	default:
+		return char
+	}
 }
 
 func Fatal(format string, args ...any) {

@@ -19,7 +19,7 @@ type printer struct {
 	stderr io.Writer
 	events chan event
 	done   chan struct{}
-	mutex  sync.RWMutex
+	mutex  sync.Mutex
 	closed bool
 }
 
@@ -68,8 +68,11 @@ func (p *printer) start() {
 }
 
 func (p *printer) send(outputEvent event) {
-	p.mutex.RLock()
-	defer p.mutex.RUnlock()
+	outputEvent.prefix = sanitizeKeepingColors(outputEvent.prefix)
+	outputEvent.message = sanitizeKeepingColors(outputEvent.message)
+
+	p.mutex.Lock()
+	defer p.mutex.Unlock()
 
 	if p.closed {
 		return

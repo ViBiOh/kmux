@@ -62,6 +62,7 @@ func (ss *streamSet) cancelPod(pod types.UID) bool {
 	for key, cancel := range ss.streams {
 		if key.pod == pod {
 			cancels = append(cancels, cancel)
+
 			delete(ss.streams, key)
 		}
 	}

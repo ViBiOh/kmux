@@ -219,6 +219,115 @@ func TestGetPodStatus(t *testing.T) {
 			"Running", 2, 2, 0,
 			time.Time{},
 		},
+		"restarted sidecar counts in restarts": {
+			v1.Pod{
+				Spec: v1.PodSpec{
+					InitContainers: []v1.Container{{Name: "sidecar", RestartPolicy: &restartAlways}},
+					Containers:     []v1.Container{{Name: "app"}},
+				},
+				Status: v1.PodStatus{
+					Phase: v1.PodRunning,
+					InitContainerStatuses: []v1.ContainerStatus{{
+						Name:                 "sidecar",
+						Ready:                true,
+						Started:              new(true),
+						RestartCount:         3,
+						State:                v1.ContainerState{Running: &v1.ContainerStateRunning{}},
+						LastTerminationState: v1.ContainerState{Terminated: &v1.ContainerStateTerminated{FinishedAt: terminatedAt}},
+					}},
+					ContainerStatuses: []v1.ContainerStatus{{
+						Name:  "app",
+						Ready: true,
+						State: v1.ContainerState{Running: &v1.ContainerStateRunning{}},
+					}},
+				},
+			},
+			"Running", 2, 2, 3,
+			terminatedAt.Time,
+		},
+		"crashing sidecar of an initialized pod": {
+			v1.Pod{
+				Spec: v1.PodSpec{
+					InitContainers: []v1.Container{{Name: "sidecar", RestartPolicy: &restartAlways}},
+					Containers:     []v1.Container{{Name: "app"}},
+				},
+				Status: v1.PodStatus{
+					Phase:      v1.PodRunning,
+					Conditions: []v1.PodCondition{{Type: v1.PodInitialized, Status: v1.ConditionTrue}},
+					InitContainerStatuses: []v1.ContainerStatus{{
+						Name:         "sidecar",
+						Started:      new(false),
+						RestartCount: 2,
+						State:        v1.ContainerState{Waiting: &v1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
+					}},
+					ContainerStatuses: []v1.ContainerStatus{{
+						Name:         "app",
+						Ready:        true,
+						RestartCount: 1,
+						State:        v1.ContainerState{Running: &v1.ContainerStateRunning{}},
+					}},
+				},
+			},
+			"Init:CrashLoopBackOff", 1, 2, 3,
+			time.Time{},
+		},
+		"initialized pod keeps only sidecar restarts of init containers": {
+			v1.Pod{
+				Spec: v1.PodSpec{
+					InitContainers: []v1.Container{{Name: "setup"}, {Name: "sidecar", RestartPolicy: &restartAlways}},
+					Containers:     []v1.Container{{Name: "app"}},
+				},
+				Status: v1.PodStatus{
+					Phase: v1.PodRunning,
+					InitContainerStatuses: []v1.ContainerStatus{{
+						Name:         "setup",
+						RestartCount: 2,
+						State:        v1.ContainerState{Terminated: &v1.ContainerStateTerminated{ExitCode: 0, Reason: "Completed"}},
+					}, {
+						Name:                 "sidecar",
+						Ready:                true,
+						Started:              new(true),
+						RestartCount:         1,
+						State:                v1.ContainerState{Running: &v1.ContainerStateRunning{}},
+						LastTerminationState: v1.ContainerState{Terminated: &v1.ContainerStateTerminated{FinishedAt: terminatedAt}},
+					}},
+					ContainerStatuses: []v1.ContainerStatus{{
+						Name:  "app",
+						Ready: true,
+						State: v1.ContainerState{Running: &v1.ContainerStateRunning{}},
+					}},
+				},
+			},
+			"Running", 2, 2, 1,
+			terminatedAt.Time,
+		},
+		"initializing pod keeps every init container restart": {
+			v1.Pod{
+				Spec: v1.PodSpec{
+					InitContainers: []v1.Container{{Name: "sidecar", RestartPolicy: &restartAlways}, {Name: "setup"}},
+					Containers:     []v1.Container{{Name: "app"}},
+				},
+				Status: v1.PodStatus{
+					Phase: v1.PodPending,
+					InitContainerStatuses: []v1.ContainerStatus{{
+						Name:         "sidecar",
+						Started:      new(true),
+						RestartCount: 1,
+						State:        v1.ContainerState{Running: &v1.ContainerStateRunning{}},
+					}, {
+						Name:         "setup",
+						RestartCount: 2,
+						State:        v1.ContainerState{Waiting: &v1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
+					}},
+					ContainerStatuses: []v1.ContainerStatus{{
+						Name:  "app",
+						State: v1.ContainerState{Waiting: &v1.ContainerStateWaiting{Reason: "PodInitializing"}},
+					}},
+				},
+			},
+			"Init:CrashLoopBackOff", 0, 2, 3,
+			time.Time{},
+		},
 		"terminating pod": {
 			v1.Pod{
 				DeletionTimestamp: new(metav1.Now()),
@@ -305,9 +414,9 @@ func TestGetPodWide(t *testing.T) {
 		t.Run(intention, func(t *testing.T) {
 			t.Parallel()
 
-			ip, node, nominated, gates := getPodWide(testCase.pod)
+			podIP, node, nominated, gates := getPodWide(testCase.pod)
 
-			assert.Equal(t, testCase.wantIP, ip)
+			assert.Equal(t, testCase.wantIP, podIP)
 			assert.Equal(t, testCase.wantNode, node)
 			assert.Equal(t, testCase.wantNominated, nominated)
 			assert.Equal(t, testCase.wantReadinessGates, gates)

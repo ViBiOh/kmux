@@ -115,7 +115,7 @@ func (l Logger) Log(ctx context.Context, kube client.Kube) error {
 		}
 
 		isTerminated := pod.Status.Phase == v1.PodSucceeded || pod.Status.Phase == v1.PodFailed
-		isGone := event.Type == watch.Deleted || event.Type == watch.Error
+		isGone := event.Type == watch.Deleted
 
 		if isGone || isTerminated {
 			if !streams.markTerminal(pod.UID) {
