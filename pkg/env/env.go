@@ -26,7 +26,6 @@ var (
 		v1.PodSucceeded: 1,
 		v1.PodFailed:    2,
 		v1.PodPending:   3,
-		v1.PodUnknown:   4,
 	}
 
 	envLabels      = regexp.MustCompile(`metadata\.labels\[["']?(.*?)["']?\]`)
