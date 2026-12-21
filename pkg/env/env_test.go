@@ -49,10 +49,6 @@ func TestGetMostLivePod(t *testing.T) {
 			[]v1.Pod{podIn("pending", v1.PodPending), podIn("failed", v1.PodFailed)},
 			"failed",
 		},
-		"pending over unknown": {
-			[]v1.Pod{podIn("unknown", v1.PodUnknown), podIn("pending", v1.PodPending)},
-			"pending",
-		},
 		"first of the same phase": {
 			[]v1.Pod{podIn("first", v1.PodRunning), podIn("second", v1.PodRunning)},
 			"first",

@@ -121,7 +121,7 @@ func (l Logger) Log(ctx context.Context, kube client.Kube) error {
 			continue
 		}
 
-		if pod.Status.Phase == v1.PodPending || pod.Status.Phase == v1.PodUnknown {
+		if pod.Status.Phase == v1.PodPending {
 			continue
 		}
 
